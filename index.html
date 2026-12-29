@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.github.com; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="description" content="corp-kb — приватный PWA-интерфейс личной базы знаний поверх GitHub (пустая оболочка + PAT).">
+  <meta name="theme-color" content="#0f172a">
+  <title>corp-kb</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <noscript>
+    <p class="noscript-note">Для работы corp-kb нужен JavaScript. Данные и PAT хранятся только на этом устройстве.</p>
+  </noscript>
+
+  <section id="login-screen" class="screen login-screen" aria-labelledby="login-heading">
+    <header class="screen-header">
+      <div class="brand-block">
+        <h1 id="login-heading">corp-kb</h1>
+        <span class="brand-subtitle">пустая оболочка + PAT</span>
+      </div>
+      <button type="button" class="theme-toggle-button" aria-label="Переключить тему">Тема: авто</button>
+    </header>
+    <p class="lead">
+      Публичная оболочка не содержит заметок. Введите Fine-grained PAT от приватного репозитория
+      <code>SvinayaRulka/corp-kb</code> — он сохранится только в локальном хранилище этого устройства.
+    </p>
+    <form id="login-form" class="card form-card" autocomplete="off" novalidate>
+      <div class="field">
+        <label class="field-label" for="login-token">Fine-grained PAT</label>
+        <input id="login-token" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Вставьте сюда токен доступа" required>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label class="field-label" for="login-owner">Owner</label>
+          <input id="login-owner" name="owner" type="text" value="SvinayaRulka" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label class="field-label" for="login-repo">Repo</label>
+          <input id="login-repo" name="repo" type="text" value="corp-kb" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label class="field-label" for="login-branch">Branch</label>
+          <input id="login-branch" name="branch" type="text" value="main" autocomplete="off" autocapitalize="off" spellcheck="false">
+        </div>
+      </div>
+      <div class="hint-box">
+        <p>Токену нужны права только на репозиторий <code>SvinayaRulka/corp-kb</code>:</p>
+        <ul>
+          <li><strong>Contents: Read and write</strong> — чтение graph.json/заметок, запись в inbox/ и правка заметок;</li>
+          <li><strong>Actions: Read and write</strong> — запуск и отслеживание workflow <code>ingest.yml</code>.</li>
+        </ul>
+        <p>Других прав выдавать не нужно. Сбросить токен и локальные данные можно кнопкой «Выйти / Сбросить PAT».</p>
+      </div>
+      <p id="login-error" class="form-error" role="alert" hidden></p>
+      <button type="submit" id="login-submit-button" class="button-primary">Войти и загрузить graph.json</button>
+    </form>
+  </section>
+
+  <div id="app-screen" class="screen app-screen" hidden>
+    <header class="app-header">
+      <div class="header-top">
+        <div class="brand-block">
+          <h1>corp-kb</h1>
+          <span id="network-status" class="status-badge is-online" role="status">Онлайн</span>
+        </div>
+        <button type="button" class="theme-toggle-button" aria-label="Переключить тему">Тема: авто</button>
+      </div>
+      <div class="header-meta">
+        <span id="graph-meta">graph.json не загружен</span>
+        <span id="ingest-status" class="ingest-status" role="status" hidden></span>
+      </div>
+      <nav class="toolbar" aria-label="Действия">
+        <button type="button" id="refresh-button">Обновить</button>
+        <button type="button" id="ingest-button">Разобрать</button>
+        <button type="button" id="new-note-button">+ Заметка</button>
+        <button type="button" id="outbox-sync-button" title="Отправить офлайн-очередь">
+          <span>Очередь: </span><span id="outbox-count">0</span>
+        </button>
+        <button type="button" id="logout-button">Выйти / Сбросить PAT</button>
+      </nav>
+    </header>
+
+    <main class="app-main">
+      <section id="list-view" class="view" aria-label="Заметки">
+        <div id="search-panel" class="card search-panel">
+          <div class="field">
+            <label class="field-label" for="search-input">Поиск</label>
+            <input id="search-input" type="search" placeholder="Например: тарифы связь" autocomplete="off" autocapitalize="off" spellcheck="false">
+          </div>
+          <div class="filters-grid">
+            <div class="field">
+              <label class="field-label" for="filter-topic">Тема</label>
+              <select id="filter-topic"></select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="filter-tag">Тег</label>
+              <select id="filter-tag"></select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="filter-entity">Сущность</label>
+              <select id="filter-entity"></select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="filter-kind">Тип</label>
+              <select id="filter-kind"></select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="filter-status">Статус</label>
+              <select id="filter-status"></select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="sort-select">Сортировка</label>
+              <select id="sort-select">
+                <option value="relevance">По релевантности</option>
+                <option value="date">По дате (новые)</option>
+                <option value="date_asc">По дате (старые)</option>
+              </select>
+            </div>
+          </div>
+          <div class="search-footer">
+            <span id="results-count" class="results-count">Нет данных</span>
+            <button type="button" id="clear-filters-button">Сбросить фильтры</button>
+          </div>
+        </div>
+        <ul id="notes-list" class="notes-list"></ul>
+      </section>
+
+      <section id="detail-view" class="view card note-detail" hidden aria-label="Заметка">
+        <div class="detail-actions">
+          <button type="button" id="note-back-button">← К списку</button>
+          <button type="button" id="note-edit-button" hidden>Редактировать</button>
+        </div>
+        <h2 id="note-title" class="note-title"></h2>
+        <dl id="note-meta" class="note-meta"></dl>
+        <article id="note-body" class="markdown-body"></article>
+        <section class="relations-section" aria-labelledby="outgoing-heading">
+          <h3 id="outgoing-heading">Исходящие связи</h3>
+          <ul id="note-outgoing-list" class="relation-list"></ul>
+        </section>
+        <section class="relations-section" aria-labelledby="incoming-heading">
+          <h3 id="incoming-heading">Входящие (backlinks)</h3>
+          <ul id="note-incoming-list" class="relation-list"></ul>
+        </section>
+        <section class="relations-section" aria-labelledby="graph-heading">
+          <h3 id="graph-heading">Мини-граф</h3>
+          <div id="note-graph" class="note-graph"></div>
+        </section>
+      </section>
+
+      <section id="editor-view" class="view card editor-view" hidden aria-label="Редактор заметки">
+        <div class="detail-actions">
+          <button type="button" id="editor-cancel-button">Отмена</button>
+          <button type="button" id="editor-save-button">Сохранить</button>
+        </div>
+        <p class="editor-path">Файл: <code id="editor-path"></code></p>
+        <div class="field">
+          <label class="field-label" for="editor-textarea">Markdown заметки</label>
+          <textarea id="editor-textarea" class="editor-textarea" rows="18" spellcheck="false"></textarea>
+        </div>
+        <p id="editor-status" class="form-status" role="status" hidden></p>
+        <section id="conflict-panel" class="conflict-panel" hidden aria-labelledby="conflict-heading">
+          <h3 id="conflict-heading">Конфликт версий (409)</h3>
+          <p>Файл уже изменён в GitHub main. Сравните версии: можно скопировать свою, сохранить поверх новой версии с её sha или отменить локальные правки.</p>
+          <div class="conflict-grid">
+            <div class="conflict-column">
+              <h4>Твоя версия</h4>
+              <pre id="conflict-local" class="conflict-code"></pre>
+            </div>
+            <div class="conflict-column">
+              <h4>Версия в GitHub main</h4>
+              <pre id="conflict-remote" class="conflict-code"></pre>
+            </div>
+          </div>
+          <div class="conflict-actions">
+            <button type="button" id="conflict-copy-button">Скопировать мою версию</button>
+            <button type="button" id="conflict-overwrite-button">Сохранить поверх новой версии</button>
+            <button type="button" id="conflict-discard-button">Отменить локальные правки</button>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <p id="global-error" class="global-error" role="alert" hidden></p>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <dialog id="capture-dialog" class="capture-dialog" aria-labelledby="capture-heading">
+    <form id="capture-form" class="capture-form" novalidate>
+      <h2 id="capture-heading">Быстрый захват в inbox/</h2>
+      <div class="field">
+        <label class="field-label" for="capture-text">Фрагмент</label>
+        <textarea id="capture-text" rows="5" placeholder="Текст, ссылка или мысль как есть" required></textarea>
+      </div>
+      <div class="field">
+        <label class="field-label" for="capture-url">URL (необязательно)</label>
+        <input id="capture-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Ссылка на страницу">
+      </div>
+      <div class="field">
+        <label class="field-label" for="capture-note">Заметка к фрагменту (необязательно)</label>
+        <input id="capture-note" type="text" autocomplete="off" placeholder="Короткий комментарий">
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label class="field-label" for="capture-source">Источник</label>
+          <select id="capture-source">
+            <option value="manual">manual</option>
+            <option value="web">web</option>
+            <option value="telegram">telegram</option>
+            <option value="youtube">youtube</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="field-label" for="capture-device">Устройство</label>
+          <select id="capture-device">
+            <option value="ui">ui</option>
+            <option value="phone">phone</option>
+            <option value="pc">pc</option>
+          </select>
+        </div>
+      </div>
+      <p id="capture-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="capture-cancel-button">Отмена</button>
+        <button type="submit" id="capture-submit-button" class="button-primary">Сохранить в inbox/</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
