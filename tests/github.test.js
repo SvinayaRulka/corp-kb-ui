@@ -8,6 +8,7 @@ import {
   INBOX_COMMIT_MESSAGE,
   INGEST_WORKFLOW_FILE,
   UPDATE_COMMIT_MESSAGE,
+  assertNotePath,
   createAbortError,
   createInboxFile,
   fetchFile,
@@ -83,6 +84,53 @@ test('github: constants', () => {
   assert.equal(INGEST_WORKFLOW_FILE, 'ingest.yml');
   assert.equal(INBOX_COMMIT_MESSAGE, 'kb: capture from ui');
   assert.equal(UPDATE_COMMIT_MESSAGE, 'kb: update note from ui');
+});
+
+test('github: assertNotePath enforces notes/*.md allowlist', () => {
+  assert.equal(assertNotePath('notes/example.md'), 'notes/example.md');
+  assert.equal(assertNotePath('notes/2026-12-30-a_b.c-1.md'), 'notes/2026-12-30-a_b.c-1.md');
+  const invalidPaths = [
+    '',
+    null,
+    undefined,
+    'graph.json',
+    '.github/workflows/ingest.yml',
+    '../secret.md',
+    'notes/../secret.md',
+    'notes/sub/nested.md',
+    'notes/.hidden.md',
+    'notes/a..md',
+    'notes/a.txt',
+    'notes/a b.md',
+    'notes/',
+    '/notes/a.md',
+    'inbox/a.md',
+    'notes/файл.md',
+  ];
+  for (const invalidPath of invalidPaths) {
+    assert.throws(
+      () => assertNotePath(invalidPath),
+      (error) => {
+        assert.ok(error instanceof GitHubApiError);
+        assert.equal(error.status, 0);
+        assert.equal(error.code, 'invalid_path');
+        assert.equal(error.message, 'Недопустимый путь заметки');
+        return true;
+      },
+      `expected invalid path rejection for ${String(invalidPath)}`,
+    );
+  }
+});
+
+test('github: updateNoteFile rejects unsafe paths before fetch', async () => {
+  for (const badPath of ['.github/workflows/ingest.yml', '../secret.md', 'graph.json', '']) {
+    const mock = createFetchMock(() => makeResponse(200, {}));
+    await assert.rejects(
+      updateNoteFile(baseConfig(), badPath, 'x', 'sha-1', 'msg', { fetchImpl: mock.fetchImpl }),
+      (error) => error instanceof GitHubApiError && error.code === 'invalid_path' && error.status === 0,
+    );
+    assert.equal(mock.calls.length, 0, `unsafe path ${badPath} must not trigger fetch`);
+  }
 });
 
 test('github: fetchFile sends headers and decodes base64 with newlines', async () => {
@@ -639,4 +687,65 @@ test('github: pollIngestRun timeout and abort', async () => {
     (error) => error.name === 'AbortError',
   );
   assert.equal(abortMock.calls.length, 1);
+});
+
+test('github: pollIngestRun aborts hung fetch when timeoutMs elapses', async () => {
+  let capturedSignal = null;
+  const fetchImpl = (url, init) => {
+    capturedSignal = init.signal;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(init.signal?.reason ?? createAbortError());
+      if (init.signal?.aborted) onAbort();
+      else init.signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  };
+  const startedAt = Date.now();
+  await assert.rejects(
+    pollIngestRun(baseConfig(), {
+      fetchImpl,
+      intervalMs: 1,
+      timeoutMs: 60,
+      maxPolls: 3,
+    }),
+    (error) => error instanceof GitHubApiError && error.code === 'timeout',
+  );
+  const elapsed = Date.now() - startedAt;
+  assert.ok(elapsed >= 40 && elapsed < 2000, `unexpected elapsed time ${elapsed}`);
+  assert.ok(capturedSignal, 'fetch must receive an AbortSignal');
+  assert.equal(capturedSignal.aborted, true);
+});
+
+test('github: pollIngestRun timeout aborts hung fetch without AbortSignal.any/timeout', async () => {
+  const nativeTimeout = AbortSignal.timeout;
+  const nativeAny = AbortSignal.any;
+  try {
+    AbortSignal.timeout = undefined;
+    AbortSignal.any = undefined;
+    let capturedSignal = null;
+    const fetchImpl = (url, init) => {
+      capturedSignal = init.signal;
+      return new Promise((resolve, reject) => {
+        const onAbort = () => reject(init.signal?.reason ?? createAbortError());
+        if (init.signal?.aborted) onAbort();
+        else init.signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    };
+    const startedAt = Date.now();
+    await assert.rejects(
+      pollIngestRun(baseConfig(), {
+        fetchImpl,
+        intervalMs: 1,
+        timeoutMs: 60,
+        maxPolls: 3,
+      }),
+      (error) => error instanceof GitHubApiError && error.code === 'timeout',
+    );
+    const elapsed = Date.now() - startedAt;
+    assert.ok(elapsed >= 40 && elapsed < 2000, `unexpected fallback elapsed time ${elapsed}`);
+    assert.ok(capturedSignal, 'fallback fetch must receive an AbortSignal');
+    assert.equal(capturedSignal.aborted, true);
+  } finally {
+    AbortSignal.timeout = nativeTimeout;
+    AbortSignal.any = nativeAny;
+  }
 });

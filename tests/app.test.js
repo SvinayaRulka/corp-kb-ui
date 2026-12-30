@@ -1,0 +1,937 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createDomEnvironment, fireEvent, fireWindowEvent } from './dom-shim.js';
+import { CONFIG_STORAGE_KEY } from '../js/storage.js';
+
+const INDEX_HTML = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const TEST_TOKEN = 'test-pat-token-not-a-secret';
+let importCounter = 0;
+
+function testConfig() {
+  return {
+    owner: 'SvinayaRulka',
+    repo: 'corp-kb',
+    branch: 'main',
+    token: TEST_TOKEN,
+  };
+}
+
+function sampleGraph() {
+  return {
+    schema_version: 1,
+    generated_at: '2026-12-30T09:00:00Z',
+    nodes: [
+      {
+        id: 'alpha',
+        title: 'Alpha Tariffs',
+        path: 'notes/alpha.md',
+        topic: 'ai-it',
+        kind: 'idea',
+        status: 'processed',
+        tags: ['work', 'ai'],
+        entities: ['github'],
+        summary: 'тарифы связь',
+        created: '2026-12-30T09:00:00Z',
+      },
+      {
+        id: 'beta',
+        title: 'Beta Home',
+        path: 'notes/beta.md',
+        topic: 'home',
+        kind: 'howto',
+        status: 'pending_ai',
+        tags: ['home'],
+        entities: ['bank'],
+        summary: 'дом и финансы',
+        created: '2026-12-29T09:00:00Z',
+      },
+      {
+        id: 'gamma',
+        title: 'Gamma Ref',
+        path: 'notes/gamma.md',
+        topic: 'finance',
+        kind: 'ref',
+        status: 'processed',
+        tags: ['money'],
+        entities: ['bank'],
+        summary: 'финансы',
+        created: '2026-12-28T09:00:00Z',
+      },
+    ],
+    edges: [
+      { from: 'alpha', to: 'beta', type: 'related', why: 'см. beta' },
+      { from: 'alpha', to: 'gamma', type: 'manual', why: 'ручная связь' },
+    ],
+    backlinks: { alpha: ['beta'] },
+  };
+}
+
+function sampleNotes() {
+  return {
+    'notes/alpha.md': {
+      sha: 'note-sha-1',
+      content: '# Alpha Tariffs\n\nOriginal text with [[beta|Beta link]] and [[gamma]].\n',
+    },
+    'notes/beta.md': {
+      sha: 'beta-sha-1',
+      content: '# Beta Home\n\nBack to [[alpha]] and note.\n',
+    },
+    'notes/gamma.md': {
+      sha: 'gamma-sha-1',
+      content: '# Gamma Ref\n\nGamma content.\n',
+    },
+  };
+}
+
+function jsonResponse(status, body) {
+  const text = body === undefined ? '' : JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: {},
+    async text() {
+      return text;
+    },
+  };
+}
+
+function hangUntilAborted(init, state) {
+  const signal = init?.signal || null;
+  if (state) state.hungSignal = signal;
+  return new Promise((resolve, reject) => {
+    if (!signal) {
+      reject(new Error('hangUntilAborted requires AbortSignal'));
+      return;
+    }
+    const rejectWith = () => reject(signal.reason || new DOMException('The operation was aborted', 'AbortError'));
+    if (signal.aborted) {
+      rejectWith();
+      return;
+    }
+    signal.addEventListener('abort', rejectWith, { once: true });
+  });
+}
+
+function createMockGithub(options = {}) {
+  const state = {
+    graph: structuredClone(options.graph || sampleGraph()),
+    graphSha: options.graphSha || 'graph-sha-1',
+    notes: new Map(
+      Object.entries(options.notes || sampleNotes()).map(([path, note]) => [
+        path,
+        { sha: note.sha, content: note.content },
+      ]),
+    ),
+    inbox: new Map(),
+    runs: Array.isArray(options.runs) ? options.runs : [],
+    requests: [],
+    onDispatch: options.onDispatch || null,
+    onRuns: options.onRuns || null,
+    fail: null,
+    dispatched: false,
+    hungSignal: null,
+    nextInboxSha: 1,
+    nextNoteSha: 10,
+  };
+
+  const fetchImpl = async (url, init = {}) => {
+    const method = String(init.method || 'GET').toUpperCase();
+    const parsedUrl = new URL(String(url));
+    const pathname = parsedUrl.pathname;
+    const request = {
+      url: String(url),
+      pathname,
+      search: parsedUrl.search,
+      path: pathname + parsedUrl.search,
+      method,
+      headers: init.headers || {},
+      body: init.body,
+      signal: init.signal || null,
+    };
+    state.requests.push(request);
+    if (state.fail) {
+      const failure = await state.fail({ ...request, init, state });
+      if (failure) return failure;
+    }
+
+    if (method === 'GET' && pathname.endsWith('/contents/graph.json')) {
+      const content = JSON.stringify(state.graph);
+      return jsonResponse(200, {
+        sha: state.graphSha,
+        path: 'graph.json',
+        size: Buffer.byteLength(content, 'utf8'),
+        encoding: 'base64',
+        content: Buffer.from(content, 'utf8').toString('base64'),
+      });
+    }
+
+    const contentsMatch = /^\/repos\/[^/]+\/[^/]+\/contents\/(.+)$/.exec(pathname);
+    if (contentsMatch) {
+      const filePath = decodeURIComponent(contentsMatch[1]);
+      if (filePath.startsWith('inbox/')) {
+        const filename = filePath.slice('inbox/'.length);
+        if (method === 'PUT') {
+          const payload = JSON.parse(init.body);
+          const content = Buffer.from(payload.content || '', 'base64').toString('utf8');
+          const sha = `inbox-sha-${state.nextInboxSha += 1}`;
+          state.inbox.set(filename, { content, sha });
+          return jsonResponse(201, {
+            content: { sha, path: `inbox/${filename}` },
+            commit: { sha: `commit-${sha}` },
+          });
+        }
+        if (method === 'GET') {
+          const existing = state.inbox.get(filename);
+          if (!existing) return jsonResponse(404, { message: 'Not Found' });
+          return jsonResponse(200, {
+            sha: existing.sha,
+            path: filePath,
+            size: Buffer.byteLength(existing.content, 'utf8'),
+            encoding: 'base64',
+            content: Buffer.from(existing.content, 'utf8').toString('base64'),
+          });
+        }
+      }
+      if (method === 'GET') {
+        const note = state.notes.get(filePath);
+        if (!note) return jsonResponse(404, { message: 'Not Found' });
+        return jsonResponse(200, {
+          sha: note.sha,
+          path: filePath,
+          size: Buffer.byteLength(note.content, 'utf8'),
+          encoding: 'base64',
+          content: Buffer.from(note.content, 'utf8').toString('base64'),
+        });
+      }
+      if (method === 'PUT') {
+        const payload = JSON.parse(init.body);
+        const existing = state.notes.get(filePath);
+        if (!existing) return jsonResponse(404, { message: 'Not Found' });
+        if (payload.sha !== existing.sha) {
+          return jsonResponse(409, { message: `${filePath} does not match sha ${existing.sha}` });
+        }
+        const content = Buffer.from(payload.content || '', 'base64').toString('utf8');
+        const sha = `note-sha-${state.nextNoteSha += 1}`;
+        state.notes.set(filePath, { sha, content });
+        return jsonResponse(200, {
+          content: { sha, path: filePath },
+          commit: { sha: `commit-${sha}` },
+        });
+      }
+    }
+
+    if (method === 'POST' && pathname.endsWith('/actions/workflows/ingest.yml/dispatches')) {
+      state.dispatched = true;
+      if (state.onDispatch) await state.onDispatch(state, request);
+      return jsonResponse(204);
+    }
+
+    if (method === 'GET' && pathname.endsWith('/actions/workflows/ingest.yml/runs')) {
+      let runs = state.runs;
+      if (state.onRuns) runs = await state.onRuns(state, request);
+      return jsonResponse(200, { workflow_runs: runs || [] });
+    }
+
+    return jsonResponse(404, { message: `Unhandled ${method} ${pathname}` });
+  };
+
+  return {
+    state,
+    fetch: fetchImpl,
+    get requests() {
+      return state.requests;
+    },
+  };
+}
+
+function allElements(root) {
+  const result = [];
+  const visit = (node) => {
+    if (!node) return;
+    if (node.nodeType === 1) result.push(node);
+    if (node.childNodes) {
+      for (const child of node.childNodes) visit(child);
+    }
+  };
+  visit(root);
+  return result;
+}
+
+function byClass(root, className) {
+  return allElements(root).filter((element) => element.classList.contains(className));
+}
+
+function noteCardTitles(document) {
+  return byClass(document, 'note-card-button').map((button) => {
+    const title = byClass(button, 'note-card-title')[0];
+    return title ? title.textContent : button.textContent;
+  });
+}
+
+function selectValues(select) {
+  return select.options.map((option) => option.value);
+}
+
+async function waitFor(predicate, message = 'condition') {
+  const startedAt = Date.now();
+  let lastError = null;
+  while (Date.now() - startedAt < 2500) {
+    try {
+      const value = await predicate();
+      if (value) return value;
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  if (lastError) throw lastError;
+  throw new Error(`waitFor timed out: ${message}`);
+}
+
+function setGlobal(name, value) {
+  Object.defineProperty(globalThis, name, {
+    value,
+    configurable: true,
+    writable: true,
+    enumerable: true,
+  });
+}
+
+async function setupApp(options = {}) {
+  const dom = createDomEnvironment(INDEX_HTML);
+  const localStorage = dom.localStorage;
+  if (options.config) localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(options.config));
+  if (options.theme) localStorage.setItem('corp_kb_theme_v1', options.theme);
+  const mock = options.mock || createMockGithub(options.mockOptions || {});
+
+  const globalNames = ['document', 'window', 'navigator', 'localStorage', 'indexedDB', 'fetch'];
+  const originalDescriptors = {};
+  for (const name of globalNames) originalDescriptors[name] = Object.getOwnPropertyDescriptor(globalThis, name);
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const activeTimers = new Set();
+
+  globalThis.setTimeout = (fn, delay, ...args) => {
+    let id = null;
+    id = originalSetTimeout(() => {
+      activeTimers.delete(id);
+      fn(...args);
+    }, delay);
+    activeTimers.add(id);
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    activeTimers.delete(id);
+    return originalClearTimeout(id);
+  };
+
+  setGlobal('document', dom.document);
+  setGlobal('window', dom.window);
+  setGlobal('navigator', dom.navigator);
+  setGlobal('localStorage', localStorage);
+  setGlobal('indexedDB', undefined);
+  setGlobal('fetch', mock.fetch);
+
+  try {
+    const app = await import(`../js/app.js?test=${importCounter += 1}`);
+    await app.init();
+    return {
+      app,
+      dom,
+      document: dom.document,
+      window: dom.window,
+      navigator: dom.navigator,
+      localStorage,
+      mock,
+      cleanup() {
+        for (const id of activeTimers) originalClearTimeout(id);
+        activeTimers.clear();
+        globalThis.setTimeout = originalSetTimeout;
+        globalThis.clearTimeout = originalClearTimeout;
+        for (const name of globalNames) {
+          const descriptor = originalDescriptors[name];
+          if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+          else delete globalThis[name];
+        }
+      },
+    };
+  } catch (error) {
+    for (const id of activeTimers) originalClearTimeout(id);
+    activeTimers.clear();
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+    for (const name of globalNames) {
+      const descriptor = originalDescriptors[name];
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+    throw error;
+  }
+}
+
+async function withApp(options, run) {
+  const env = await setupApp(options);
+  try {
+    await run(env);
+  } finally {
+    env.cleanup();
+  }
+}
+
+test('app: empty login screen without PAT makes zero fetch calls', async () => {
+  await withApp({}, async ({ document, localStorage, mock }) => {
+    assert.equal(mock.requests.length, 0);
+    assert.equal(document.getElementById('app-screen').hidden, true);
+    assert.equal(document.getElementById('login-screen').hidden, false);
+    assert.equal(document.getElementById('login-token').value, '');
+    assert.equal(document.getElementById('login-owner').value, 'SvinayaRulka');
+    assert.equal(document.getElementById('login-repo').value, 'corp-kb');
+    assert.equal(document.getElementById('login-branch').value, 'main');
+    assert.equal(localStorage.getItem(CONFIG_STORAGE_KEY), null);
+    assert.equal(document.documentElement.getAttribute('data-theme'), null);
+    for (const button of document.querySelectorAll('.theme-toggle-button')) {
+      assert.equal(button.textContent, 'Тема: авто');
+    }
+    assert.equal(document.getElementById('notes-list').childNodes.length, 0);
+    assert.equal(document.getElementById('note-title').textContent, '');
+    assert.equal(document.getElementById('editor-textarea').value, '');
+    assert.equal(document.getElementById('global-error').hidden, true);
+  });
+});
+
+test('app: login with PAT loads graph.json, search and all filters work', async () => {
+  await withApp({}, async ({ document, localStorage, mock }) => {
+    const loginForm = document.getElementById('login-form');
+    document.getElementById('login-token').value = TEST_TOKEN;
+    fireEvent(loginForm, 'submit');
+    await waitFor(
+      () => document.getElementById('app-screen').hidden === false && byClass(document, 'note-card-button').length === 3,
+      'login and graph load',
+    );
+
+    assert.equal(document.getElementById('login-screen').hidden, true);
+    const graphRequests = mock.requests.filter((request) => request.method === 'GET'
+      && request.pathname.endsWith('/contents/graph.json'));
+    assert.equal(graphRequests.length, 1);
+    assert.equal(graphRequests[0].headers.Authorization, `Bearer ${TEST_TOKEN}`);
+    assert.equal(document.getElementById('login-token').value, '');
+    assert.equal(JSON.parse(localStorage.getItem(CONFIG_STORAGE_KEY)).token, TEST_TOKEN);
+    assert.match(document.getElementById('graph-meta').textContent, /заметок: 3/);
+    assert.equal(document.getElementById('results-count').textContent, 'Найдено: 3');
+    assert.deepEqual(selectValues(document.getElementById('filter-tag')), ['', 'ai', 'home', 'money', 'work']);
+    assert.deepEqual(selectValues(document.getElementById('filter-entity')), ['', 'bank', 'github']);
+    assert.ok(document.getElementById('filter-topic').options.length > 1);
+
+    const search = document.getElementById('search-input');
+    search.value = 'тарифы';
+    fireEvent(search, 'input');
+    assert.deepEqual(noteCardTitles(document), ['Alpha Tariffs']);
+    assert.equal(document.getElementById('results-count').textContent, 'Найдено: 1');
+    search.value = '';
+    fireEvent(search, 'input');
+    assert.equal(noteCardTitles(document).length, 3);
+
+    const clearButton = document.getElementById('clear-filters-button');
+    const checkFilter = (id, value, expectedTitles) => {
+      const select = document.getElementById(id);
+      assert.ok(select.options.some((option) => option.value === value), `${id} missing option ${value}`);
+      select.value = value;
+      fireEvent(select, 'change');
+      assert.deepEqual(noteCardTitles(document), expectedTitles);
+      assert.equal(document.getElementById('results-count').textContent, `Найдено: ${expectedTitles.length}`);
+      fireEvent(clearButton, 'click');
+      assert.equal(noteCardTitles(document).length, 3);
+      assert.equal(select.value, '');
+    };
+    checkFilter('filter-topic', 'home', ['Beta Home']);
+    checkFilter('filter-tag', 'ai', ['Alpha Tariffs']);
+    checkFilter('filter-entity', 'github', ['Alpha Tariffs']);
+    checkFilter('filter-kind', 'howto', ['Beta Home']);
+    checkFilter('filter-status', 'pending_ai', ['Beta Home']);
+    assert.equal(document.getElementById('sort-select').value, 'relevance');
+  });
+});
+
+test('app: opens note, follows wikilink and SVG node, rejects unsafe node.path', async () => {
+  const graph = sampleGraph();
+  graph.nodes.push({
+    id: 'evil',
+    title: 'Evil Path',
+    path: '../secret.md',
+    topic: 'ideas',
+    kind: 'idea',
+    status: 'processed',
+    tags: [],
+    entities: [],
+    summary: 'bad path summary',
+    created: '2026-12-27T09:00:00Z',
+  });
+  graph.nodes.push({
+    id: 'evil2',
+    title: 'Evil Workflow',
+    path: '.github/workflows/ingest.yml',
+    topic: 'ideas',
+    kind: 'idea',
+    status: 'processed',
+    tags: [],
+    entities: [],
+    summary: 'bad workflow summary',
+    created: '2026-12-26T09:00:00Z',
+  });
+  const mock = createMockGithub({ graph, notes: sampleNotes() });
+  await withApp({ config: testConfig(), mock }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 5, 'graph loaded');
+
+    const alphaButton = byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'alpha');
+    fireEvent(alphaButton, 'click');
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Alpha Tariffs'
+        && byClass(document, 'wikilink').length >= 2,
+      'alpha opened',
+    );
+    assert.equal(document.getElementById('detail-view').hidden, false);
+    assert.equal(document.getElementById('note-edit-button').hidden, false);
+    const betaLink = byClass(document, 'wikilink').find((button) => button.dataset.noteId === 'beta');
+    assert.ok(betaLink);
+    assert.equal(betaLink.textContent, 'Beta link');
+
+    fireEvent(betaLink, 'click');
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Beta Home'
+        && document.getElementById('note-body').textContent.includes('Back to'),
+      'beta opened by wikilink',
+    );
+    assert.ok(mock.requests.some((request) => request.method === 'GET'
+      && request.pathname.endsWith('/contents/notes/beta.md')));
+
+    const svgNode = allElements(document.getElementById('note-graph')).find((element) => element.localName === 'g'
+      && element.getAttribute('data-note-id') === 'alpha');
+    assert.ok(svgNode, 'minigraph must contain alpha neighbor for beta');
+    fireEvent(svgNode, 'click');
+    await waitFor(() => document.getElementById('note-title').textContent === 'Alpha Tariffs', 'alpha opened by SVG');
+
+    fireEvent(document.getElementById('note-back-button'), 'click');
+    await waitFor(() => document.getElementById('list-view').hidden === false, 'list visible');
+    const evilButton = byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'evil');
+    const beforeEvil = mock.requests.length;
+    fireEvent(evilButton, 'click');
+    await waitFor(
+      () => document.getElementById('note-body').textContent.includes('Недопустимый путь заметки'),
+      'unsafe path rejected',
+    );
+    assert.equal(document.getElementById('editor-view').hidden, true);
+    assert.equal(document.getElementById('detail-view').hidden, false);
+    assert.equal(document.getElementById('note-edit-button').hidden, true);
+    assert.equal(document.getElementById('global-error').hidden, false);
+    assert.match(document.getElementById('global-error').textContent, /Недопустимый путь заметки/);
+    assert.ok(!mock.requests.slice(beforeEvil).some((request) => request.url.includes('secret')));
+
+    fireEvent(document.getElementById('note-back-button'), 'click');
+    const evil2Button = byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'evil2');
+    const beforeEvil2 = mock.requests.length;
+    fireEvent(evil2Button, 'click');
+    await waitFor(
+      () => document.getElementById('note-body').textContent.includes('Недопустимый путь заметки'),
+      'unsafe workflow path rejected',
+    );
+    assert.ok(!mock.requests.slice(beforeEvil2).some((request) => request.pathname.includes('ingest.yml')));
+
+    fireEvent(document.getElementById('note-back-button'), 'click');
+    const gammaButton = byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'gamma');
+    fireEvent(gammaButton, 'click');
+    await waitFor(() => document.getElementById('note-title').textContent === 'Gamma Ref', 'gamma opened');
+    assert.equal(document.getElementById('global-error').hidden, true);
+  });
+});
+
+test('app: edits note and resolves 409 conflict with fresh remote version', async () => {
+  await withApp({ config: testConfig() }, async ({ document, mock }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    const alphaButton = byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'alpha');
+    fireEvent(alphaButton, 'click');
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Alpha Tariffs'
+        && document.getElementById('note-edit-button').hidden === false,
+      'alpha opened',
+    );
+
+    fireEvent(document.getElementById('note-edit-button'), 'click');
+    assert.equal(document.getElementById('editor-view').hidden, false);
+    assert.equal(document.getElementById('editor-path').textContent, 'notes/alpha.md');
+    assert.match(document.getElementById('editor-textarea').value, /Original text/);
+    document.getElementById('editor-textarea').value = '# Alpha Tariffs\n\nFirst local edit.\n';
+    fireEvent(document.getElementById('editor-save-button'), 'click');
+    await waitFor(
+      () => document.getElementById('detail-view').hidden === false
+        && document.getElementById('note-body').textContent.includes('First local edit.'),
+      'first save completed',
+    );
+    assert.equal(document.getElementById('editor-status').textContent, 'Сохранено.');
+    let puts = mock.requests.filter((request) => request.method === 'PUT'
+      && request.pathname.endsWith('/contents/notes/alpha.md'));
+    assert.equal(puts.length, 1);
+    let putBody = JSON.parse(puts[0].body);
+    assert.equal(putBody.sha, 'note-sha-1');
+    assert.equal(Buffer.from(putBody.content, 'base64').toString('utf8'), '# Alpha Tariffs\n\nFirst local edit.\n');
+    assert.equal(mock.state.notes.get('notes/alpha.md').content, '# Alpha Tariffs\n\nFirst local edit.\n');
+    const firstSavedSha = mock.state.notes.get('notes/alpha.md').sha;
+    assert.notEqual(firstSavedSha, 'note-sha-1');
+
+    fireEvent(document.getElementById('note-edit-button'), 'click');
+    assert.equal(document.getElementById('editor-textarea').value, '# Alpha Tariffs\n\nFirst local edit.\n');
+    document.getElementById('editor-textarea').value = '# Alpha Tariffs\n\nConflicting local edit.\n';
+    mock.state.notes.set('notes/alpha.md', {
+      sha: 'note-sha-remote',
+      content: '# Alpha Tariffs\n\nFresh remote version.\n',
+    });
+    const fetchesBefore = mock.requests.filter((request) => request.method === 'GET'
+      && request.pathname.endsWith('/contents/notes/alpha.md')).length;
+    fireEvent(document.getElementById('editor-save-button'), 'click');
+    await waitFor(() => document.getElementById('conflict-panel').hidden === false, 'conflict panel shown');
+    assert.equal(document.getElementById('conflict-local').textContent, '# Alpha Tariffs\n\nConflicting local edit.\n');
+    assert.equal(document.getElementById('conflict-remote').textContent, '# Alpha Tariffs\n\nFresh remote version.\n');
+    assert.match(document.getElementById('editor-status').textContent, /Файл изменён в GitHub/);
+    assert.equal(document.getElementById('editor-view').hidden, false);
+    const fetchesAfter = mock.requests.filter((request) => request.method === 'GET'
+      && request.pathname.endsWith('/contents/notes/alpha.md')).length;
+    assert.equal(fetchesAfter, fetchesBefore + 1);
+
+    fireEvent(document.getElementById('conflict-overwrite-button'), 'click');
+    await waitFor(
+      () => document.getElementById('detail-view').hidden === false
+        && document.getElementById('conflict-panel').hidden === true
+        && document.getElementById('note-body').textContent.includes('Conflicting local edit.'),
+      'conflict overwrite completed',
+    );
+    puts = mock.requests.filter((request) => request.method === 'PUT'
+      && request.pathname.endsWith('/contents/notes/alpha.md'));
+    assert.equal(puts.length, 3);
+    const conflictBody = JSON.parse(puts[1].body);
+    assert.equal(conflictBody.sha, firstSavedSha);
+    assert.equal(
+      Buffer.from(conflictBody.content, 'base64').toString('utf8'),
+      '# Alpha Tariffs\n\nConflicting local edit.\n',
+    );
+    putBody = JSON.parse(puts[2].body);
+    assert.equal(putBody.sha, 'note-sha-remote');
+    assert.equal(Buffer.from(putBody.content, 'base64').toString('utf8'), '# Alpha Tariffs\n\nConflicting local edit.\n');
+    assert.equal(mock.state.notes.get('notes/alpha.md').content, '# Alpha Tariffs\n\nConflicting local edit.\n');
+    assert.notEqual(mock.state.notes.get('notes/alpha.md').sha, 'note-sha-remote');
+    assert.equal(document.getElementById('editor-status').textContent, 'Сохранено.');
+  });
+});
+
+test('app: quick capture saves inbox online and flushes offline outbox on online event', async () => {
+  await withApp({ config: testConfig() }, async ({ document, window, navigator, mock }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    const dialog = document.getElementById('capture-dialog');
+
+    fireEvent(document.getElementById('new-note-button'), 'click');
+    assert.equal(dialog.open, true);
+    document.getElementById('capture-text').value = 'Онлайн мысль';
+    document.getElementById('capture-url').value = 'https://example.com/page';
+    document.getElementById('capture-note').value = 'комментарий';
+    document.getElementById('capture-source').value = 'web';
+    document.getElementById('capture-device').value = 'phone';
+    fireEvent(document.getElementById('capture-form'), 'submit');
+    await waitFor(() => mock.state.inbox.size === 1 && dialog.open === false, 'online capture saved');
+
+    const [filename, saved] = [...mock.state.inbox.entries()][0];
+    assert.match(filename, /^\d{4}-\d{2}-\d{2}-\d{6}-.+\.md$/);
+    assert.match(saved.content, /Онлайн мысль/);
+    assert.match(saved.content, /url: https:\/\/example\.com\/page/);
+    assert.match(saved.content, /note: "комментарий"/);
+    assert.match(saved.content, /source: web/);
+    assert.match(saved.content, /device: phone/);
+    assert.ok(mock.requests.some((request) => request.method === 'PUT'
+      && request.pathname.endsWith(`/contents/inbox/${filename}`)));
+    assert.equal(document.getElementById('capture-text').value, '');
+    assert.equal(document.getElementById('capture-url').value, '');
+    assert.equal(document.getElementById('capture-note').value, '');
+    assert.equal(document.getElementById('capture-source').value, 'manual');
+    assert.equal(document.getElementById('capture-device').value, 'ui');
+    assert.equal(document.getElementById('outbox-count').textContent, '0');
+
+    navigator.onLine = false;
+    fireWindowEvent(window, 'offline');
+    assert.equal(document.getElementById('network-status').textContent, 'Оффлайн');
+    fireEvent(document.getElementById('new-note-button'), 'click');
+    document.getElementById('capture-text').value = 'Офлайн мысль';
+    fireEvent(document.getElementById('capture-form'), 'submit');
+    await waitFor(
+      () => document.getElementById('outbox-count').textContent === '1' && dialog.open === false,
+      'offline capture queued',
+    );
+    assert.equal(mock.state.inbox.size, 1);
+    assert.equal(document.getElementById('capture-text').value, '');
+    assert.equal(document.getElementById('outbox-sync-button').classList.contains('has-items'), true);
+
+    navigator.onLine = true;
+    fireWindowEvent(window, 'online');
+    assert.equal(document.getElementById('network-status').textContent, 'Онлайн');
+    await waitFor(
+      () => mock.state.inbox.size === 2 && document.getElementById('outbox-count').textContent === '0',
+      'offline outbox flushed',
+    );
+    const inboxContents = [...mock.state.inbox.values()].map((item) => item.content);
+    assert.ok(inboxContents.some((content) => content.includes('Офлайн мысль')));
+    assert.equal(document.getElementById('outbox-sync-button').classList.contains('has-items'), false);
+    const graphRequests = mock.requests.filter((request) => request.method === 'GET'
+      && request.pathname.endsWith('/contents/graph.json'));
+    assert.ok(graphRequests.length >= 2);
+  });
+});
+
+test('app: runIngest polls workflow to completed and updates graph.json', async () => {
+  const mock = createMockGithub({
+    onDispatch: (state) => {
+      const updated = sampleGraph();
+      updated.generated_at = '2026-12-30T10:00:00Z';
+      updated.nodes.push({
+        id: 'delta',
+        title: 'Delta New',
+        path: 'notes/delta.md',
+        topic: 'home',
+        kind: 'idea',
+        status: 'processed',
+        tags: ['home'],
+        entities: [],
+        summary: 'новая заметка после разбора',
+        created: '2026-12-30T10:00:00Z',
+      });
+      state.graph = updated;
+      state.graphSha = 'graph-sha-2';
+      state.runs = [{
+        id: 77,
+        status: 'completed',
+        conclusion: 'success',
+        created_at: new Date().toISOString(),
+        html_url: 'https://github.com/example/actions/runs/77',
+      }];
+    },
+  });
+  await withApp({ config: testConfig(), mock }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(document.getElementById('ingest-button'), 'click');
+    await waitFor(
+      () => document.getElementById('ingest-status').textContent === 'Разбор завершён успешно.'
+        && document.getElementById('ingest-button').disabled === false,
+      'ingest completed',
+    );
+    assert.equal(document.getElementById('ingest-status').hidden, false);
+    assert.equal(document.getElementById('toast').textContent, 'Разбор завершён, graph.json обновлён.');
+    assert.equal(byClass(document, 'note-card-button').length, 4);
+    assert.match(document.getElementById('graph-meta').textContent, /заметок: 4/);
+
+    const dispatchIndex = mock.requests.findIndex((request) => request.method === 'POST'
+      && request.pathname.endsWith('/actions/workflows/ingest.yml/dispatches'));
+    assert.ok(dispatchIndex > 0);
+    const dispatchRequest = mock.requests[dispatchIndex];
+    assert.deepEqual(JSON.parse(dispatchRequest.body), { ref: 'main' });
+    const runsBefore = mock.requests.slice(0, dispatchIndex).filter((request) => request.method === 'GET'
+      && request.pathname.endsWith('/actions/workflows/ingest.yml/runs'));
+    const runsAfter = mock.requests.slice(dispatchIndex + 1).filter((request) => request.method === 'GET'
+      && request.pathname.endsWith('/actions/workflows/ingest.yml/runs'));
+    assert.ok(runsBefore.length >= 1);
+    assert.ok(runsAfter.length >= 1);
+    const graphAfterDispatch = mock.requests.slice(dispatchIndex + 1).some((request) => request.method === 'GET'
+      && request.pathname.endsWith('/contents/graph.json'));
+    assert.equal(graphAfterDispatch, true);
+  });
+});
+
+test('app: runIngest unblocks and re-enables button on combined timeout', async () => {
+  const mock = createMockGithub();
+  mock.state.fail = ({ pathname, method, init, state }) => {
+    if (method === 'GET' && pathname.endsWith('/actions/workflows/ingest.yml/runs') && state.dispatched) {
+      return hangUntilAborted(init, state);
+    }
+    return null;
+  };
+  await withApp({ config: testConfig(), mock }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    const originalTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = function shortenedTimeout(ms) {
+      return originalTimeout.call(AbortSignal, Math.min(ms, 60));
+    };
+    try {
+      fireEvent(document.getElementById('ingest-button'), 'click');
+      await waitFor(
+        () => mock.state.hungSignal
+          && mock.state.hungSignal.aborted === true
+          && document.getElementById('ingest-button').disabled === false,
+        'ingest timeout unblocked',
+      );
+      const statusText = document.getElementById('ingest-status').textContent;
+      assert.ok(
+        statusText === 'Опрос отменён.' || statusText === 'Ошибка запуска разбора.',
+        `unexpected ingest status: ${statusText}`,
+      );
+      assert.equal(document.getElementById('ingest-button').disabled, false);
+      assert.equal(mock.state.dispatched, true);
+    } finally {
+      AbortSignal.timeout = originalTimeout;
+    }
+  });
+});
+
+test('app: logout aborts running ingest and returns to clean login screen', async () => {
+  const mock = createMockGithub();
+  mock.state.fail = ({ pathname, method, init, state }) => {
+    if (method === 'GET' && pathname.endsWith('/actions/workflows/ingest.yml/runs') && state.dispatched) {
+      return hangUntilAborted(init, state);
+    }
+    return null;
+  };
+  await withApp({ config: testConfig(), mock }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(document.getElementById('ingest-button'), 'click');
+    await waitFor(
+      () => mock.state.hungSignal && document.getElementById('ingest-button').disabled === true,
+      'ingest poll hung',
+    );
+    fireEvent(document.getElementById('logout-button'), 'click');
+    await waitFor(
+      () => document.getElementById('login-screen').hidden === false
+        && document.getElementById('app-screen').hidden === true
+        && mock.state.hungSignal.aborted === true
+        && document.getElementById('ingest-button').disabled === false,
+      'logout aborted ingest',
+    );
+    assert.equal(document.getElementById('ingest-status').hidden, true);
+    assert.equal(document.getElementById('ingest-status').textContent, '');
+    assert.equal(document.getElementById('global-error').hidden, true);
+  });
+});
+
+test('app: logout clears editor, conflict, capture, filters, theme and storage DOM', async () => {
+  await withApp({ config: testConfig() }, async ({ document, window, navigator, localStorage, mock }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+
+    const themeButtons = document.querySelectorAll('.theme-toggle-button');
+    fireEvent(themeButtons[0], 'click');
+    fireEvent(themeButtons[0], 'click');
+    assert.equal(document.documentElement.dataset.theme, 'dark');
+    assert.equal(localStorage.getItem('corp_kb_theme_v1'), 'dark');
+
+    const search = document.getElementById('search-input');
+    search.value = 'тарифы';
+    fireEvent(search, 'input');
+    assert.deepEqual(noteCardTitles(document), ['Alpha Tariffs']);
+
+    fireEvent(byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'alpha'), 'click');
+    await waitFor(() => document.getElementById('note-edit-button').hidden === false, 'alpha opened');
+    fireEvent(document.getElementById('note-edit-button'), 'click');
+    document.getElementById('editor-textarea').value = '# Alpha Tariffs\n\nСекретная локальная правка.\n';
+    mock.state.notes.set('notes/alpha.md', {
+      sha: 'note-sha-remote',
+      content: '# Alpha Tariffs\n\nУдалённая версия.\n',
+    });
+    fireEvent(document.getElementById('editor-save-button'), 'click');
+    await waitFor(() => document.getElementById('conflict-panel').hidden === false, 'conflict shown');
+    assert.match(document.getElementById('conflict-local').textContent, /Секретная локальная правка/);
+    assert.match(document.getElementById('conflict-remote').textContent, /Удалённая версия/);
+    assert.equal(document.getElementById('editor-path').textContent, 'notes/alpha.md');
+    assert.match(document.getElementById('editor-status').textContent, /Файл изменён/);
+
+    navigator.onLine = false;
+    fireWindowEvent(window, 'offline');
+    fireEvent(document.getElementById('new-note-button'), 'click');
+    document.getElementById('capture-text').value = 'Офлайн запись в очередь';
+    fireEvent(document.getElementById('capture-form'), 'submit');
+    await waitFor(() => document.getElementById('outbox-count').textContent === '1', 'outbox queued');
+    assert.equal(document.getElementById('capture-dialog').open, false);
+
+    fireEvent(document.getElementById('new-note-button'), 'click');
+    document.getElementById('capture-text').value = 'Секретный черновик';
+    document.getElementById('capture-url').value = 'https://secret.example/page';
+    document.getElementById('capture-note').value = 'черновик';
+    document.getElementById('capture-source').value = 'web';
+    document.getElementById('capture-device').value = 'phone';
+    assert.equal(document.getElementById('capture-dialog').open, true);
+    assert.ok(document.getElementById('filter-tag').options.some((option) => option.value === 'ai'));
+    assert.ok(document.getElementById('filter-entity').options.some((option) => option.value === 'github'));
+    assert.ok(document.getElementById('filter-topic').options.length > 1);
+
+    fireEvent(document.getElementById('logout-button'), 'click');
+    await waitFor(
+      () => document.getElementById('login-screen').hidden === false
+        && document.getElementById('app-screen').hidden === true,
+      'logout completed',
+    );
+
+    assert.equal(document.getElementById('app-screen').hidden, true);
+    assert.equal(document.getElementById('login-screen').hidden, false);
+    assert.equal(document.getElementById('login-token').value, '');
+    assert.equal(document.getElementById('login-error').hidden, true);
+    assert.equal(document.getElementById('login-error').textContent, '');
+
+    assert.equal(document.getElementById('list-view').hidden, false);
+    assert.equal(document.getElementById('detail-view').hidden, true);
+    assert.equal(document.getElementById('editor-view').hidden, true);
+    assert.equal(document.getElementById('notes-list').childNodes.length, 0);
+    assert.equal(document.getElementById('note-title').textContent, '');
+    assert.equal(document.getElementById('note-meta').childNodes.length, 0);
+    assert.equal(document.getElementById('note-body').childNodes.length, 0);
+    assert.equal(document.getElementById('note-outgoing-list').childNodes.length, 0);
+    assert.equal(document.getElementById('note-incoming-list').childNodes.length, 0);
+    assert.equal(document.getElementById('note-graph').childNodes.length, 0);
+    assert.equal(document.getElementById('results-count').textContent, 'Нет данных');
+    assert.equal(document.getElementById('graph-meta').textContent, 'graph.json не загружен');
+
+    const searchAfter = document.getElementById('search-input');
+    assert.equal(searchAfter.value, '');
+    for (const id of ['filter-topic', 'filter-tag', 'filter-entity', 'filter-kind', 'filter-status']) {
+      const select = document.getElementById(id);
+      assert.equal(select.options.length, 1, `${id} must keep only empty option`);
+      assert.equal(select.options[0].value, '');
+      assert.equal(select.options[0].textContent, '');
+      assert.equal(select.value, '');
+    }
+    assert.equal(document.getElementById('sort-select').value, 'relevance');
+
+    assert.equal(document.getElementById('editor-textarea').value, '');
+    assert.equal(document.getElementById('editor-path').textContent, '');
+    assert.equal(document.getElementById('editor-status').textContent, '');
+    assert.equal(document.getElementById('editor-status').hidden, true);
+    assert.equal(document.getElementById('editor-status').classList.contains('is-error'), false);
+    assert.equal(document.getElementById('conflict-panel').hidden, true);
+    assert.equal(document.getElementById('conflict-local').textContent, '');
+    assert.equal(document.getElementById('conflict-remote').textContent, '');
+
+    assert.equal(document.getElementById('outbox-count').textContent, '0');
+    assert.equal(document.getElementById('outbox-sync-button').classList.contains('has-items'), false);
+    assert.equal(document.getElementById('ingest-status').textContent, '');
+    assert.equal(document.getElementById('ingest-status').hidden, true);
+    assert.equal(document.getElementById('global-error').hidden, true);
+
+    assert.equal(document.getElementById('capture-dialog').open, false);
+    assert.equal(document.getElementById('capture-text').value, '');
+    assert.equal(document.getElementById('capture-url').value, '');
+    assert.equal(document.getElementById('capture-note').value, '');
+    assert.equal(document.getElementById('capture-source').value, 'manual');
+    assert.equal(document.getElementById('capture-device').value, 'ui');
+    assert.equal(document.getElementById('capture-error').hidden, true);
+
+    assert.equal(document.documentElement.getAttribute('data-theme'), null);
+    assert.equal(document.documentElement.dataset.theme, undefined);
+    assert.equal(localStorage.getItem('corp_kb_theme_v1'), null);
+    assert.equal(localStorage.getItem(CONFIG_STORAGE_KEY), null);
+    for (const button of document.querySelectorAll('.theme-toggle-button')) {
+      assert.equal(button.textContent, 'Тема: авто');
+    }
+  });
+});
+
+test('app: cancelled logout confirmation keeps app and data intact', async () => {
+  await withApp({ config: testConfig() }, async ({ document, window }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    window.confirm = () => false;
+    fireEvent(document.getElementById('logout-button'), 'click');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(document.getElementById('app-screen').hidden, false);
+    assert.equal(document.getElementById('login-screen').hidden, true);
+    assert.equal(byClass(document, 'note-card-button').length, 3);
+  });
+});

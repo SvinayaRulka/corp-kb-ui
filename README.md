@@ -43,6 +43,10 @@ JS-модули). Запросы к другим origin, включая `https:/
 Worker не обрабатывает и не кладёт в Cache Storage: данные приходят только в
 IndexedDB и стираются при сбросе PAT.
 
+При обновлении статической оболочки увеличивайте `CACHE_NAME` в `sw.js`
+(например, `corp-kb-ui-shell-v2` → `corp-kb-ui-shell-v3`): новый Service Worker
+скачает свежие файлы в новый кеш, а на событии `activate` удалит старый.
+
 ## CSP и безопасность
 
 Страница `index.html` задаёт строгую Content Security Policy через meta:
@@ -60,6 +64,9 @@ default-src 'self'; connect-src https://api.github.com; img-src 'self' data:; st
   `target="_blank"`. `[[id|Заголовок]]` и `[[id]]` превращаются в кнопки
   перехода по заметкам.
 - В репозитории нет заметок, токенов, секретов и внешних шрифтов/скриптов.
+- Директива `frame-ancestors` намеренно не указана в meta-CSP: по спецификации
+  CSP браузеры игнорируют её в `<meta>`, она работает только в HTTP-заголовке,
+  а GitHub Pages не позволяет настроить произвольные заголовки для статики.
 
 ## Как выпустить Fine-grained PAT
 
@@ -122,24 +129,43 @@ ES-модули требуют HTTP (не `file://`):
 python3 -m http.server 8080
 ```
 
-Тесты написаны на встроенном `node:test` + `node:assert/strict`, без
-`npm install`, `package-lock.json` и `node_modules` (достаточно Node 26+):
+Тесты лежат в `tests/*.test.js` и используют только встроенные модули Node
+(`node:test`, `node:assert/strict`), без `npm install`, `package.json`,
+`package-lock.json` и `node_modules` (достаточно Node 26+):
 
 ```bash
 node --test
-node --check js/*.js sw.js
+node --test tests/app.test.js
+node --check js/*.js sw.js tests/*.test.js
 ```
 
 Проверка синтаксиса в fish:
 
 ```fish
-for f in js/*.js sw.js; node --check $f; end
+for f in js/*.js sw.js tests/*.test.js; node --check $f; end
 ```
 
-Тесты покрывают Base64 UTF-8, контракт `inbox/`, поиск и фасеты, frontmatter и
-безопасный Markdown/XSS, мини-граф, GitHub API (включая 409 Conflict, fallback
-на Git Blobs и polling ingest), IndexedDB-обёртку с инвалидацией и очередью,
-`wipeAll`, а также статический аудит CSP/секретов/Service Worker.
+`tests/storage.test.js` проверяет настоящий `IdbBackend` через компактный
+встроенный шим `IDBFactory` без внешних зависимостей: открытие и апгрейд
+хранилищ `meta`/`notes`/`outbox` (включая `autoIncrement`), чтение/запись/удаление,
+инвалидацию кеша по `generated_at`/`sha`, FIFO-очередь, `wipeAll`, сброс
+`dbPromise` при ошибке/блокировке открытия и закрытие соединения на
+`onversionchange`.
+
+`tests/app.test.js` запускает `js/app.js` на реальном `index.html` через
+минимальный встроенный DOM-шим `tests/dom-shim.js`: пустой экран входа без PAT и
+без сетевых запросов, вход с загрузкой `graph.json`, поиск и все фильтры,
+открытие заметки, переход по `[[wikilink]]` и SVG-узлу мини-графа, отклонение
+недопустимого `node.path`, редактирование и разрешение `409 Conflict` со свежей
+версией и перезаписью по новому `sha`, быстрый захват онлайн и офлайн-очередь с
+автоотправкой по событию `online`, `runIngest` кнопкой «Разобрать» до
+`completed` с обновлением `graph.json`, таймаут/отмену ingest и полную очистку
+редактора, конфликта, фильтров, темы и хранилищ при выходе.
+
+Остальные тесты покрывают Base64 UTF-8, контракт `inbox/`, поиск и фасеты,
+frontmatter и безопасный Markdown/XSS, мини-граф, GitHub API (включая 409
+Conflict, fallback на Git Blobs, allowlist путей и polling ingest с таймаутом),
+а также статический аудит CSP/секретов/Service Worker.
 
 ## Структура
 
@@ -162,7 +188,7 @@ icons/
   icon.svg          векторная иконка
   icon-192.png      PNG 192×192
   icon-512.png      PNG 512×512
-tests/              тесты node:test без внешних зависимостей
+tests/              тесты node:test, встроенные IDBFactory- и DOM-шимы
 ```
 
 ## Ограничения

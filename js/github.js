@@ -57,6 +57,16 @@ function encodePath(path) {
     .join('/');
 }
 
+const NOTE_PATH_PATTERN = /^notes\/[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
+
+export function assertNotePath(path) {
+  const value = typeof path === 'string' ? path : String(path ?? '');
+  if (!value || value.includes('..') || !NOTE_PATH_PATTERN.test(value)) {
+    throw new GitHubApiError('Недопустимый путь заметки', { status: 0, code: 'invalid_path' });
+  }
+  return value;
+}
+
 function buildHeaders(config, hasBody) {
   const headers = {
     Authorization: `Bearer ${config.token}`,
@@ -346,8 +356,7 @@ export async function createInboxFile(config, filename, content, options = {}) {
 
 export async function updateNoteFile(config, path, content, sha, message = UPDATE_COMMIT_MESSAGE, options = {}) {
   const cfg = requireConfig(config);
-  const cleanPath = String(path || '').replace(/^\/+/, '').trim();
-  if (!cleanPath) throw new Error('Не указан путь заметки');
+  const cleanPath = assertNotePath(path);
   const shaValue = typeof sha === 'string' ? sha.trim() : '';
   if (!shaValue) {
     throw new GitHubApiError('Не передан sha текущей версии файла. Сохранение без sha запрещено, чтобы не перезаписать чужие правки.', {
@@ -461,6 +470,43 @@ function sleep(ms, signal) {
   });
 }
 
+function createPollRequestSignal(parentSignal, timeoutMs) {
+  const ms = Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : null;
+  const canUseNative = typeof AbortSignal !== 'undefined'
+    && typeof AbortSignal.timeout === 'function'
+    && typeof AbortSignal.any === 'function';
+  if (canUseNative) {
+    const timeoutSignal = ms === null ? null : AbortSignal.timeout(ms);
+    if (parentSignal && timeoutSignal) {
+      return { signal: AbortSignal.any([parentSignal, timeoutSignal]), cleanup() {} };
+    }
+    return { signal: parentSignal || timeoutSignal || undefined, cleanup() {} };
+  }
+  const controller = new AbortController();
+  let timer = null;
+  let onParentAbort = null;
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      controller.abort(parentSignal.reason);
+    } else {
+      onParentAbort = () => controller.abort(parentSignal.reason);
+      parentSignal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+  if (ms !== null && !controller.signal.aborted) {
+    timer = setTimeout(() => controller.abort(createAbortError()), ms);
+  }
+  return {
+    signal: controller.signal,
+    cleanup() {
+      if (timer !== null) clearTimeout(timer);
+      if (onParentAbort && parentSignal) {
+        parentSignal.removeEventListener('abort', onParentAbort);
+      }
+    },
+  };
+}
+
 export async function pollIngestRun(config, options = {}) {
   const signal = options.signal;
   const intervalMs = Number.isFinite(options.intervalMs) ? Math.max(0, options.intervalMs) : 2500;
@@ -475,7 +521,18 @@ export async function pollIngestRun(config, options = {}) {
 
   for (let poll = 0; poll < maxPolls; poll += 1) {
     if (signal?.aborted) throw createAbortError();
-    const runs = await listIngestRuns(config, { ...options, signal });
+    const remainingMs = timeoutMs - (Date.now() - startedAt);
+    const pollSignal = createPollRequestSignal(signal, Math.max(0, remainingMs));
+    let runs;
+    try {
+      runs = await listIngestRuns(config, { ...options, signal: pollSignal.signal });
+    } catch (error) {
+      if (signal?.aborted) throw createAbortError();
+      if (pollSignal.signal?.aborted) throw timeoutError();
+      throw error;
+    } finally {
+      pollSignal.cleanup();
+    }
     if (signal?.aborted) throw createAbortError();
     const run = selectRun(runs, options);
     const status = run ? normalizeRunStatus(run.status) : 'queued';
@@ -498,8 +555,9 @@ export async function pollIngestRun(config, options = {}) {
         htmlUrl: run.html_url || null,
       };
     }
-    if (Date.now() - startedAt >= timeoutMs) throw timeoutError();
-    await sleep(intervalMs, signal);
+    const remainingAfterPoll = timeoutMs - (Date.now() - startedAt);
+    if (remainingAfterPoll <= 0) throw timeoutError();
+    await sleep(Math.min(intervalMs, remainingAfterPoll), signal);
   }
   throw new GitHubApiError('Превышен лимит проверок статуса ingest.yml.', { status: 0, code: 'timeout' });
 }

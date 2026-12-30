@@ -144,27 +144,46 @@ class IdbBackend {
   }
 
   open() {
-    if (!this.dbPromise) {
-      this.dbPromise = new Promise((resolve, reject) => {
-        const request = this.indexedDB.open(this.dbName, DB_VERSION);
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (!db.objectStoreNames.contains('meta')) {
-            db.createObjectStore('meta', { keyPath: 'key' });
-          }
-          if (!db.objectStoreNames.contains('notes')) {
-            db.createObjectStore('notes', { keyPath: 'path' });
-          }
-          if (!db.objectStoreNames.contains('outbox')) {
-            db.createObjectStore('outbox', { keyPath: 'id', autoIncrement: true });
-          }
-        };
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error || new Error('Не удалось открыть IndexedDB'));
-        request.onblocked = () => reject(new Error('IndexedDB заблокирован другим табом'));
-      });
+    if (this.dbPromise) return this.dbPromise;
+    let request;
+    try {
+      request = this.indexedDB.open(this.dbName, DB_VERSION);
+    } catch (error) {
+      return Promise.reject(error);
     }
-    return this.dbPromise;
+    const attempt = new Promise((resolve, reject) => {
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains('meta')) {
+          db.createObjectStore('meta', { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains('notes')) {
+          db.createObjectStore('notes', { keyPath: 'path' });
+        }
+        if (!db.objectStoreNames.contains('outbox')) {
+          db.createObjectStore('outbox', { keyPath: 'id', autoIncrement: true });
+        }
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore close errors
+          }
+          if (this.dbPromise === attempt) this.dbPromise = null;
+        };
+        resolve(db);
+      };
+      request.onerror = () => reject(request.error || new Error('Не удалось открыть IndexedDB'));
+      request.onblocked = () => reject(new Error('IndexedDB заблокирован другим табом'));
+    });
+    this.dbPromise = attempt;
+    attempt.catch(() => {
+      if (this.dbPromise === attempt) this.dbPromise = null;
+    });
+    return attempt;
   }
 
   async run(store, mode, operation) {

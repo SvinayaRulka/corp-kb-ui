@@ -1,5 +1,6 @@
 import {
   GitHubApiError,
+  assertNotePath,
   createInboxFile,
   fetchFile,
   fetchGraph,
@@ -15,6 +16,7 @@ import { buildNeighborGraph, layoutNeighborGraph, renderNeighborGraphSvg } from 
 import { KbStorage } from './storage.js';
 
 const THEME_KEY = 'corp_kb_theme_v1';
+const INGEST_TIMEOUT_MS = 120000;
 const TOPIC_LABELS = {
   stocks: 'Акции и стоки',
   career: 'Карьера',
@@ -42,13 +44,8 @@ const RELATION_TYPE_LABELS = {
   backlink: 'backlink',
 };
 
-const state = {
-  storage: null,
-  config: null,
-  graph: null,
-  graphSha: '',
-  nodesById: new Map(),
-  filters: {
+function createDefaultFilters() {
+  return {
     query: '',
     topic: '',
     tag: '',
@@ -56,7 +53,16 @@ const state = {
     kind: '',
     status: '',
     sort: 'relevance',
-  },
+  };
+}
+
+const state = {
+  storage: null,
+  config: null,
+  graph: null,
+  graphSha: '',
+  nodesById: new Map(),
+  filters: createDefaultFilters(),
   activeNote: null,
   editor: null,
   conflict: null,
@@ -631,7 +637,18 @@ function showNoteError(message) {
 async function openNote(noteId) {
   if (!noteId || !state.config) return;
   const node = state.nodesById.get(noteId);
-  const path = node?.path || `notes/${noteId}.md`;
+  let path;
+  try {
+    path = assertNotePath(node?.path || `notes/${noteId}.md`);
+  } catch (error) {
+    const message = error?.message || 'Недопустимый путь заметки.';
+    state.activeNote = { id: noteId, path: node?.path || '', node, sha: '', content: '' };
+    state.conflict = null;
+    showView('detail');
+    showNoteError(message);
+    showError(message);
+    return;
+  }
   const active = { id: noteId, path, node, sha: '', content: '' };
   state.activeNote = active;
   state.conflict = null;
@@ -664,7 +681,7 @@ async function openNote(noteId) {
     if (state.activeNote !== active) return;
     active.sha = file.sha;
     active.content = file.content;
-    active.path = file.path || path;
+    active.path = path;
     try {
       await state.storage.cacheNote({ id: noteId, path: active.path, sha: file.sha, content: file.content });
     } catch {
@@ -784,9 +801,22 @@ async function enterApp(config, preloaded = null) {
   }
 }
 
-function showLogin(message = '') {
-  show(byId('app-screen'), false);
-  show(byId('login-screen'), true);
+function resetFilterSelects() {
+  for (const id of ['filter-topic', 'filter-tag', 'filter-entity', 'filter-kind', 'filter-status']) {
+    const select = byId(id);
+    if (!select) continue;
+    clear(select);
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = '';
+    select.appendChild(option);
+    select.value = '';
+  }
+  const sortSelect = byId('sort-select');
+  if (sortSelect) sortSelect.value = 'relevance';
+}
+
+function clearPrivateDom() {
   clear(byId('notes-list'));
   clear(byId('note-meta'));
   clear(byId('note-body'));
@@ -796,15 +826,41 @@ function showLogin(message = '') {
   setText(byId('note-title'), '');
   setText(byId('results-count'), 'Нет данных');
   setText(byId('graph-meta'), 'graph.json не загружен');
+  const searchInput = byId('search-input');
+  if (searchInput) searchInput.value = '';
+  resetFilterSelects();
   const tokenInput = byId('login-token');
   if (tokenInput) tokenInput.value = '';
-  setLoginError(message);
-  showError('');
+  const textarea = byId('editor-textarea');
+  if (textarea) textarea.value = '';
+  setText(byId('editor-path'), '');
+  setEditorStatus('');
+  show(byId('conflict-panel'), false);
+  setText(byId('conflict-local'), '');
+  setText(byId('conflict-remote'), '');
+  setText(byId('outbox-count'), '0');
+  const syncButton = byId('outbox-sync-button');
+  if (syncButton) syncButton.classList.remove('has-items');
+  setText(byId('ingest-status'), '');
+  show(byId('ingest-status'), false);
   const dialog = byId('capture-dialog');
   if (dialog && dialog.open) {
     closeCaptureDialog();
   }
-  show(byId('ingest-status'), false);
+  resetCaptureForm();
+  showError('');
+}
+
+function showLogin(message = '') {
+  show(byId('app-screen'), false);
+  show(byId('login-screen'), true);
+  showView('list');
+  clearPrivateDom();
+  state.activeNote = null;
+  state.editor = null;
+  state.conflict = null;
+  state.filters = createDefaultFilters();
+  setLoginError(message);
 }
 
 async function handleLogin(event) {
@@ -863,17 +919,8 @@ async function handleLogout() {
   state.editor = null;
   state.conflict = null;
   state.outboxCount = 0;
-  state.filters = {
-    query: '',
-    topic: '',
-    tag: '',
-    entity: '',
-    kind: '',
-    status: '',
-    sort: 'relevance',
-  };
-  const searchInput = byId('search-input');
-  if (searchInput) searchInput.value = '';
+  state.theme = 'auto';
+  applyTheme();
   showLogin();
   showToast('PAT сброшен, локальные данные удалены.');
 }
@@ -1105,6 +1152,40 @@ async function submitCapture(event) {
   }
 }
 
+function createIngestSignal(baseSignal) {
+  if (typeof AbortSignal !== 'undefined'
+    && typeof AbortSignal.timeout === 'function'
+    && typeof AbortSignal.any === 'function') {
+    return {
+      signal: AbortSignal.any([baseSignal, AbortSignal.timeout(INGEST_TIMEOUT_MS)]),
+      cleanup() {},
+    };
+  }
+  const controller = new AbortController();
+  let timer = null;
+  let onBaseAbort = null;
+  if (baseSignal) {
+    if (baseSignal.aborted) {
+      controller.abort();
+    } else {
+      onBaseAbort = () => controller.abort();
+      baseSignal.addEventListener('abort', onBaseAbort, { once: true });
+    }
+  }
+  if (!controller.signal.aborted) {
+    timer = setTimeout(() => controller.abort(), INGEST_TIMEOUT_MS);
+  }
+  return {
+    signal: controller.signal,
+    cleanup() {
+      if (timer !== null) clearTimeout(timer);
+      if (onBaseAbort && baseSignal) {
+        baseSignal.removeEventListener('abort', onBaseAbort);
+      }
+    },
+  };
+}
+
 async function runIngest() {
   if (!state.config) return;
   if (!currentOnline()) {
@@ -1114,27 +1195,37 @@ async function runIngest() {
   if (state.ingestAbort) return;
   const button = byId('ingest-button');
   const statusBox = byId('ingest-status');
-  state.ingestAbort = new AbortController();
+  const controller = new AbortController();
+  state.ingestAbort = controller;
+  const combined = createIngestSignal(controller.signal);
+  const isCurrent = () => state.ingestAbort === controller;
   if (button) button.disabled = true;
   show(statusBox, true);
   setText(statusBox, 'Запуск разбора…');
   try {
     let baselineRunId = null;
     try {
-      const runs = await listIngestRuns(state.config, { signal: state.ingestAbort.signal });
+      const runs = await listIngestRuns(state.config, { signal: combined.signal });
       baselineRunId = runs.length > 0 && runs[0]?.id !== undefined ? runs[0].id : null;
     } catch (error) {
       if (error instanceof GitHubApiError && (error.isAuthError || error.isForbidden || error.isNetworkError)) {
         throw error;
       }
+      if (error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
+        throw error;
+      }
+      if (!isCurrent()) return;
     }
-    const trigger = await triggerIngestWorkflow(state.config, { signal: state.ingestAbort.signal });
+    if (!isCurrent()) return;
+    const trigger = await triggerIngestWorkflow(state.config, { signal: combined.signal });
+    if (!isCurrent()) return;
     setText(statusBox, 'Разбор запущен, ждём прогон…');
     const result = await pollIngestRun(state.config, {
       baselineRunId,
       triggeredAt: trigger.dispatchedAt,
-      signal: state.ingestAbort.signal,
+      signal: combined.signal,
       onProgress: (progress) => {
+        if (!isCurrent()) return;
         if (progress.status === 'queued') setText(statusBox, 'Прогон в очереди…');
         else if (progress.status === 'in_progress') setText(statusBox, 'Идёт разбор inbox/…');
         else if (progress.status === 'completed') {
@@ -1144,8 +1235,10 @@ async function runIngest() {
         }
       },
     });
+    if (!isCurrent()) return;
     if (result.conclusion === 'success') {
       await loadGraphFromNetwork({ showErrors: true });
+      if (!isCurrent()) return;
       setText(statusBox, 'Разбор завершён успешно.');
       showToast('Разбор завершён, graph.json обновлён.');
     } else {
@@ -1153,6 +1246,7 @@ async function runIngest() {
       showError(`Прогон ingest.yml завершился со статусом «${result.conclusion}». Проверьте Actions в GitHub.`);
     }
   } catch (error) {
+    if (!isCurrent()) return;
     if (error && error.name === 'AbortError') {
       setText(statusBox, 'Опрос отменён.');
     } else {
@@ -1160,21 +1254,14 @@ async function runIngest() {
       showError(error?.message || 'Не удалось запустить разбор.');
     }
   } finally {
-    state.ingestAbort = null;
-    if (button) button.disabled = !currentOnline();
+    combined.cleanup();
+    if (isCurrent()) state.ingestAbort = null;
+    if (button) button.disabled = !currentOnline() || Boolean(state.ingestAbort);
   }
 }
 
 function clearFilters() {
-  state.filters = {
-    query: '',
-    topic: '',
-    tag: '',
-    entity: '',
-    kind: '',
-    status: '',
-    sort: state.filters.sort || 'relevance',
-  };
+  state.filters = { ...createDefaultFilters(), sort: state.filters.sort || 'relevance' };
   const searchInput = byId('search-input');
   if (searchInput) searchInput.value = '';
   const topicSelect = byId('filter-topic');
