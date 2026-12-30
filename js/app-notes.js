@@ -2,11 +2,10 @@ import { assertNotePath, fetchFile } from './github.js';
 import { KB_KINDS, KB_STATUSES, KB_TOPICS, collectFacets, searchNotes } from './search.js';
 import { parseFrontmatter, renderMarkdown } from './markdown.js';
 import { buildNeighborGraph, layoutNeighborGraph, renderNeighborGraphSvg } from './graph.js';
-import { TOPIC_LABELS, KIND_LABELS, STATUS_LABELS, RELATION_TYPE_LABELS, byId, clear, el, setText, show, externalLink, addMetaItem, formatDate, formatDateTime, currentOnline, showError, showView, hideNoteDeleteButton } from './app-ui.js';
+import { createDefaultFilters, TOPIC_LABELS, KIND_LABELS, STATUS_LABELS, RELATION_TYPE_LABELS, byId, clear, el, setText, show, externalLink, addMetaItem, formatDate, formatDateTime, currentOnline, showError, showView, hideNoteDeleteButton, setEditorStatus } from './app-ui.js';
 
 export function createNotesController(context) {
-  const { state, ...ctx } = context;
-  const { createDefaultFilters, byId, clear, setText, show, showError, showToast, currentOnline, showView, setEditorStatus, setCaptureError, hideNoteDeleteButton, runStorageWrite, renderAll, updateNetworkStatus, createIngestSignal, loadGraphFromNetwork, refreshOutboxBadge } = ctx;
+  const { state, runStorageWrite } = context;
 
 function updateGraphMeta() {
   const meta = byId('graph-meta');

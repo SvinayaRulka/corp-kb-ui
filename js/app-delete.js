@@ -1,11 +1,10 @@
+import { INGEST_TIMEOUT_MS } from './app-sync.js';
 import { DELETE_COMMIT_MESSAGE, GitHubApiError, deleteNoteFile, listIngestRuns, pollIngestRun, triggerIngestWorkflow } from './github.js';
-import { byId, clear, el, setText, show, showError, showToast, currentOnline, showView, setEditorStatus } from './app-ui.js';
+import { byId, clear, el, setText, showError, showToast, currentOnline, showView } from './app-ui.js';
 const POST_DELETE_REBUILD_FALLBACK = 'graph.json и ссылки соседей дочистятся при ближайшем kb ingest на ПК или cron.';
 
 export function createDeleteController(context) {
-  const { state, ...ctx } = context;
-  const INGEST_TIMEOUT_MS = context.ingestTimeoutMs;
-  const { createDefaultFilters, byId, clear, setText, show, showError, showToast, currentOnline, showView, setEditorStatus, setCaptureError, hideNoteDeleteButton, runStorageWrite, applyGraph, renderAll, renderActiveNote, renderNotesList, updateNetworkStatus, createIngestSignal, loadGraphFromNetwork, refreshOutboxBadge, clearActiveNoteDom } = ctx;
+  const { state, runStorageWrite, applyGraph, renderAll, updateNetworkStatus, createIngestSignal, loadGraphFromNetwork, clearActiveNoteDom } = context;
 
 function setDeleteError(message) {
   const box = byId('delete-error');
@@ -229,7 +228,7 @@ async function runPostDeleteIngest(sessionId) {
     if (result.conclusion === 'success') {
       await loadGraphFromNetwork({ showErrors: false });
       if (!isCurrent()) return;
-      showToast('Заметка удалена, graph.json обновлён.');
+      showToast('Заметка удалена, graph.json обновлён.', state);
     } else {
       showError(
         `Заметка уже удалена из main, но пересборка завершилась со статусом «${result.conclusion}». ${POST_DELETE_REBUILD_FALLBACK}`,
@@ -319,7 +318,7 @@ async function confirmDelete() {
     }
   }
   if (!deleted || !isSameSession()) return;
-  showToast('Заметка удалена из main.');
+  showToast('Заметка удалена из main.', state);
   await runPostDeleteIngest(sessionId);
 }
 

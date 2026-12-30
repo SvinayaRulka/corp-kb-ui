@@ -1,10 +1,9 @@
 import { GitHubApiError, fetchFile, updateNoteFile, createInboxFile } from './github.js';
 import { buildInboxFile } from './inbox.js';
-import { byId, clear, setText, show, showError, showToast, setEditorStatus, setCaptureError, currentOnline, showView } from './app-ui.js';
+import { byId, setText, show, showError, showToast, setEditorStatus, setCaptureError, currentOnline, showView } from './app-ui.js';
 
 export function createEditorController(context) {
-  const { state, ...ctx } = context;
-  const { createDefaultFilters, byId, clear, setText, show, showError, showToast, currentOnline, showView, setEditorStatus, setCaptureError, hideNoteDeleteButton, runStorageWrite, renderAll, renderActiveNote, renderNotesList, updateNetworkStatus, createIngestSignal, loadGraphFromNetwork, refreshOutboxBadge, clearActiveNoteDom } = ctx;
+  const { state, runStorageWrite, renderActiveNote, refreshOutboxBadge } = context;
 
 function openEditor() {
   const active = state.activeNote;
@@ -96,7 +95,7 @@ async function saveEditor() {
     setEditorStatus('Сохранено.');
     showView('detail');
     renderActiveNote();
-    showToast('Заметка сохранена.');
+    showToast('Заметка сохранена.', state);
   } catch (error) {
     if (!isSameSession()) return;
     if (error instanceof GitHubApiError && error.isConflict) {
@@ -155,7 +154,7 @@ async function discardLocalEdits() {
   setEditorStatus('');
   showView('detail');
   renderActiveNote();
-  showToast('Локальные правки отменены, показана версия из GitHub main.');
+  showToast('Локальные правки отменены, показана версия из GitHub main.', state);
 }
 
 async function copyLocalConflict() {
@@ -163,9 +162,9 @@ async function copyLocalConflict() {
   const local = textarea ? textarea.value : (byId('conflict-local')?.textContent || '');
   try {
     await navigator.clipboard.writeText(local);
-    showToast('Твоя версия скопирована в буфер обмена.');
+    showToast('Твоя версия скопирована в буфер обмена.', state);
   } catch {
-    showToast('Не удалось скопировать автоматически — выделите текст вручную.');
+    showToast('Не удалось скопировать автоматически — выделите текст вручную.', state);
   }
 }
 
@@ -231,7 +230,7 @@ async function submitCapture(event) {
       if (!(await enqueue())) return;
       closeCaptureDialog();
       resetCaptureForm();
-      showToast('Нет сети — фрагмент сохранён в офлайн-очередь.');
+      showToast('Нет сети — фрагмент сохранён в офлайн-очередь.', state);
       return;
     }
     try {
@@ -239,14 +238,14 @@ async function submitCapture(event) {
       if (!isSameSession()) return;
       closeCaptureDialog();
       resetCaptureForm();
-      showToast('Фрагмент сохранён в inbox/. Нажмите «Разобрать», чтобы создать заметку.');
+      showToast('Фрагмент сохранён в inbox/. Нажмите «Разобрать», чтобы создать заметку.', state);
     } catch (error) {
       if (!isSameSession()) return;
       if (error instanceof GitHubApiError && error.isNetworkError) {
         if (!(await enqueue())) return;
         closeCaptureDialog();
         resetCaptureForm();
-        showToast('Сеть недоступна — фрагмент сохранён в офлайн-очередь.');
+        showToast('Сеть недоступна — фрагмент сохранён в офлайн-очередь.', state);
         return;
       }
       setCaptureError(error?.message || 'Не удалось сохранить фрагмент.');

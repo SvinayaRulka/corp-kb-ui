@@ -1,6 +1,6 @@
 import { fetchGraph } from './github.js';
 import { KbStorage } from './storage.js';
-import { createDefaultFilters, byId, show, clear, setText, showError, showToast, setLoginError, setEditorStatus, setCaptureError, hideNoteDeleteButton, applyTheme, initTheme, toggleTheme, currentOnline, registerServiceWorker, showView, resetFilterSelects } from './app-ui.js';
+import { createDefaultFilters, byId, show, clear, setText, showError, showToast, setLoginError, setEditorStatus, applyTheme, initTheme, toggleTheme, currentOnline, registerServiceWorker, showView, resetFilterSelects } from './app-ui.js';
 import { createSyncController } from './app-sync.js';
 import { createNotesController } from './app-notes.js';
 import { createDeleteController } from './app-delete.js';
@@ -38,14 +38,25 @@ async function runStorageWrite(sessionId, writeFn) {
 }
 
 
-const context = { state, runStorageWrite, createDefaultFilters, byId, clear, setText, show, showError, setEditorStatus, setCaptureError, hideNoteDeleteButton, currentOnline, showView, showToast: (message) => showToast(message, state), applyGraph: (...args) => notes.applyGraph(...args), renderAll: (...args) => renderAll(...args), renderActiveNote: (...args) => renderActiveNote(...args), renderNotesList: (...args) => renderNotesList(...args), updateNetworkStatus: (...args) => updateNetworkStatus(...args), createIngestSignal: (...args) => sync.createIngestSignal(...args), ingestTimeoutMs: 120000, loadGraphFromNetwork: (...args) => sync.loadGraphFromNetwork(...args), refreshOutboxBadge: (...args) => sync.refreshOutboxBadge(...args), clearActiveNoteDom: (...args) => clearActiveNoteDom(...args) };
+const context = {
+  state,
+  runStorageWrite,
+  applyGraph: (...args) => notes.applyGraph(...args),
+  renderAll: (...args) => renderAll(...args),
+  renderActiveNote: (...args) => renderActiveNote(...args),
+  updateNetworkStatus: (...args) => updateNetworkStatus(...args),
+  createIngestSignal: (...args) => sync.createIngestSignal(...args),
+  loadGraphFromNetwork: (...args) => sync.loadGraphFromNetwork(...args),
+  refreshOutboxBadge: (...args) => sync.refreshOutboxBadge(...args),
+  clearActiveNoteDom: (...args) => clearActiveNoteDom(...args),
+};
 const notes = createNotesController(context);
 const sync = createSyncController(context);
 const deletion = createDeleteController(context);
 const editor = createEditorController(context);
-const { updateGraphMeta, applyGraph, syncFilterControls, renderNotesList, renderActiveNote, renderNoteLoading, showNoteError, openNote, clearFilters, clearActiveNoteDom } = notes;
-const { createIngestSignal, loadGraphFromNetwork, refreshOutboxBadge, flushOutbox, runIngest } = sync;
-const { setDeleteError, clearDeleteDialogFields, closeDeleteDialog, openDeleteDialog, confirmDelete } = deletion;
+const { updateGraphMeta, applyGraph, syncFilterControls, renderNotesList, renderActiveNote, openNote, clearFilters, clearActiveNoteDom } = notes;
+const { loadGraphFromNetwork, refreshOutboxBadge, flushOutbox, runIngest } = sync;
+const { clearDeleteDialogFields, closeDeleteDialog, openDeleteDialog, confirmDelete } = deletion;
 const { openEditor, saveEditor, overwriteWithConflict, discardLocalEdits, copyLocalConflict, openCaptureDialog, closeCaptureDialog, resetCaptureForm, submitCapture } = editor;
 
 function updateNetworkStatus() {
@@ -124,7 +135,6 @@ async function enterApp(config, preloaded = null) {
   }
 }
 
-const POST_DELETE_REBUILD_FALLBACK = 'graph.json и ссылки соседей дочистятся при ближайшем kb ingest на ПК или cron.';
 
 function clearPrivateDom() {
   clear(byId('notes-list'));

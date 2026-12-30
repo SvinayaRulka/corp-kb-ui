@@ -1,10 +1,9 @@
 import { GitHubApiError, createInboxFile, fetchGraph, listIngestRuns, pollIngestRun, triggerIngestWorkflow } from './github.js';
 import { byId, currentOnline, show, setText, showError, showToast } from './app-ui.js';
-const INGEST_TIMEOUT_MS = 120000;
+export const INGEST_TIMEOUT_MS = 120000;
 
 export function createSyncController(context) {
-  const { state, ...ctx } = context;
-  const { createDefaultFilters, byId, clear, setText, show, showError, showToast, currentOnline, showView, setEditorStatus, setCaptureError, hideNoteDeleteButton, runStorageWrite, applyGraph, renderAll, renderActiveNote, renderNotesList, updateNetworkStatus, clearActiveNoteDom } = ctx;
+  const { state, runStorageWrite, applyGraph, renderAll } = context;
 
 function createIngestSignal(baseSignal) {
   if (typeof AbortSignal !== 'undefined'
@@ -96,7 +95,7 @@ async function flushOutbox(options = {}) {
   const sessionId = state.sessionId;
   const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
   if (!currentOnline()) {
-    if (!silent) showToast('Нет сети — синхронизация очереди отложена.');
+    if (!silent) showToast('Нет сети — синхронизация очереди отложена.', state);
     return null;
   }
   const button = byId('outbox-sync-button');
@@ -112,9 +111,9 @@ async function flushOutbox(options = {}) {
     await refreshOutboxBadge(sessionId);
     if (!isSameSession()) return null;
     if (result.sent.length > 0) {
-      showToast(`Отправлено из офлайн-очереди: ${result.sent.length}.`);
+      showToast(`Отправлено из офлайн-очереди: ${result.sent.length}.`, state);
     } else if (!silent && result.remaining.length === 0) {
-      showToast('Офлайн-очередь пуста.');
+      showToast('Офлайн-очередь пуста.', state);
     }
     if (result.remaining.length > 0) {
       const firstError = result.failed[0]?.error;
@@ -190,7 +189,7 @@ async function runIngest() {
       await loadGraphFromNetwork({ showErrors: true });
       if (!isCurrent()) return;
       setText(statusBox, 'Разбор завершён успешно.');
-      showToast('Разбор завершён, graph.json обновлён.');
+      showToast('Разбор завершён, graph.json обновлён.', state);
     } else {
       setText(statusBox, `Прогон завершён: ${result.conclusion}.`);
       showError(`Прогон ingest.yml завершился со статусом «${result.conclusion}». Проверьте Actions в GitHub.`);
@@ -210,5 +209,5 @@ async function runIngest() {
   }
 }
 
-  return { createIngestSignal, loadGraphFromNetwork, refreshOutboxBadge, flushOutbox, runIngest, ingestTimeoutMs: INGEST_TIMEOUT_MS };
+  return { createIngestSignal, loadGraphFromNetwork, refreshOutboxBadge, flushOutbox, runIngest };
 }
