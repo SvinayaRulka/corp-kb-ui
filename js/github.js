@@ -5,6 +5,7 @@ export const API_VERSION = '2022-11-28';
 export const INGEST_WORKFLOW_FILE = 'ingest.yml';
 export const INBOX_COMMIT_MESSAGE = 'kb: capture from ui';
 export const UPDATE_COMMIT_MESSAGE = 'kb: update note from ui';
+export const DELETE_COMMIT_MESSAGE = 'kb: delete note from ui';
 const CLOCK_SKEW_MS = 120000;
 
 export class GitHubApiError extends Error {
@@ -379,6 +380,29 @@ export async function updateNoteFile(config, path, content, sha, message = UPDAT
   return {
     sha: newSha,
     path: data?.content?.path || cleanPath,
+    commit: data?.commit || null,
+  };
+}
+
+export async function deleteNoteFile(config, path, sha, message = DELETE_COMMIT_MESSAGE, options = {}) {
+  const cfg = requireConfig(config);
+  const cleanPath = assertNotePath(path);
+  const shaValue = typeof sha === 'string' ? sha.trim() : '';
+  if (!shaValue) {
+    throw new GitHubApiError('Не передан sha текущей версии файла. Удаление без sha запрещено, чтобы не удалить чужие правки.', {
+      status: 0,
+      code: 'missing_sha',
+    });
+  }
+  const body = {
+    message: String(message || DELETE_COMMIT_MESSAGE),
+    sha: shaValue,
+    branch: cfg.branch,
+  };
+  const requestPath = `/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${encodePath(cleanPath)}`;
+  const { data } = await githubRequest(cfg, 'DELETE', requestPath, { ...options, body });
+  return {
+    path: cleanPath,
     commit: data?.commit || null,
   };
 }

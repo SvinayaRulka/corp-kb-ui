@@ -2,6 +2,7 @@ import {
   GitHubApiError,
   assertNotePath,
   createInboxFile,
+  deleteNoteFile,
   fetchFile,
   fetchGraph,
   listIngestRuns,
@@ -262,6 +263,10 @@ function updateNetworkStatus() {
   if (refreshButton && !refreshButton.dataset.busy) refreshButton.disabled = !online;
   const ingestButton = byId('ingest-button');
   if (ingestButton) ingestButton.disabled = !online || Boolean(state.ingestAbort);
+  const deleteButton = byId('note-delete-button');
+  if (deleteButton) {
+    deleteButton.disabled = !online || deleteButton.hidden || !state.activeNote?.sha;
+  }
 }
 
 function registerServiceWorker() {
@@ -609,7 +614,7 @@ function renderActiveNote() {
   if (bodyElement) {
     clear(bodyElement);
     if (body.trim()) {
-      bodyElement.appendChild(renderMarkdown(body));
+      bodyElement.appendChild(renderMarkdown(body, { existingIds: state.nodesById }));
     } else {
       bodyElement.appendChild(el('p', { class: 'empty-state small', text: 'Пустая заметка.' }));
     }
@@ -617,6 +622,18 @@ function renderActiveNote() {
   renderRelations(active.id);
   renderNoteGraph(active.id);
   show(byId('note-edit-button'), Boolean(active.sha));
+  const deleteButton = byId('note-delete-button');
+  if (deleteButton) {
+    deleteButton.hidden = !active.sha;
+    deleteButton.disabled = !active.sha || !currentOnline();
+  }
+}
+
+function hideNoteDeleteButton() {
+  const button = byId('note-delete-button');
+  if (!button) return;
+  button.hidden = true;
+  button.disabled = true;
 }
 
 function renderNoteLoading() {
@@ -633,6 +650,7 @@ function renderNoteLoading() {
   clear(byId('note-incoming-list'));
   clear(byId('note-graph'));
   show(byId('note-edit-button'), false);
+  hideNoteDeleteButton();
 }
 
 function showNoteError(message) {
@@ -647,6 +665,7 @@ function showNoteError(message) {
   clear(byId('note-incoming-list'));
   clear(byId('note-graph'));
   show(byId('note-edit-button'), false);
+  hideNoteDeleteButton();
 }
 
 async function openNote(noteId) {
@@ -858,6 +877,308 @@ function resetFilterSelects() {
   if (sortSelect) sortSelect.value = 'relevance';
 }
 
+function setDeleteError(message) {
+  const box = byId('delete-error');
+  if (!box) return;
+  box.textContent = message ? String(message) : '';
+  box.hidden = !message;
+}
+
+function clearDeleteDialogFields() {
+  setText(byId('delete-note-info'), '');
+  setText(byId('delete-backlinks-summary'), '');
+  clear(byId('delete-backlinks-list'));
+  setDeleteError('');
+}
+
+function closeDeleteDialog() {
+  const dialog = byId('delete-dialog');
+  if (dialog) {
+    if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+    else dialog.removeAttribute('open');
+  }
+  clearDeleteDialogFields();
+}
+
+function collectIncomingLinks(noteId) {
+  const graph = state.graph || { edges: [], backlinks: {} };
+  const related = new Set();
+  const manual = new Set();
+  const edges = Array.isArray(graph.edges) ? graph.edges : [];
+  for (const edge of edges) {
+    if (!edge || !edge.from || edge.from === noteId || edge.to !== noteId) continue;
+    if (edge.type === 'manual') {
+      related.delete(edge.from);
+      manual.add(edge.from);
+    } else if (!manual.has(edge.from)) {
+      related.add(edge.from);
+    }
+  }
+  const backlinks = graph.backlinks && typeof graph.backlinks === 'object' ? graph.backlinks[noteId] : null;
+  if (Array.isArray(backlinks)) {
+    for (const sourceId of backlinks) {
+      if (!sourceId || sourceId === noteId || manual.has(sourceId)) continue;
+      related.add(sourceId);
+    }
+  }
+  return {
+    related: [...related].sort((a, b) => String(a).localeCompare(String(b))),
+    manual: [...manual].sort((a, b) => String(a).localeCompare(String(b))),
+  };
+}
+
+function renderDeleteBacklinkEntry(entry, kind) {
+  const item = el('li', {
+    class: `delete-backlink-item delete-backlink-${kind}`,
+    dataset: { deleteBacklinkId: entry.id, deleteBacklinkKind: kind },
+  });
+  item.appendChild(el('span', {
+    class: 'delete-backlink-title',
+    text: entry.title || entry.id,
+  }));
+  const detail = kind === 'manual'
+    ? `id: ${entry.id} · ручной [[wikilink]] останется в тексте`
+    : `id: ${entry.id} · related (очистится при пересборке)`;
+  item.appendChild(el('span', { class: 'delete-backlink-kind', text: ` — ${detail}` }));
+  return item;
+}
+
+function openDeleteDialog() {
+  const active = state.activeNote;
+  if (!active || !state.config) return;
+  if (!active.sha) {
+    showError('Нет sha текущей версии — обновите заметку перед удалением.');
+    return;
+  }
+  if (!currentOnline()) {
+    showError('Нет сети — удаление недоступно. Подключитесь к интернету и повторите.');
+    return;
+  }
+  const dialog = byId('delete-dialog');
+  if (!dialog) return;
+  const node = state.nodesById.get(active.id) || active.node || {};
+  clearDeleteDialogFields();
+  const confirmButton = byId('delete-confirm-button');
+  const cancelButton = byId('delete-cancel-button');
+  if (confirmButton) confirmButton.disabled = false;
+  if (cancelButton) cancelButton.disabled = false;
+  setText(
+    byId('delete-note-info'),
+    `Заметка: ${node.title || active.id} · id: ${active.id} · файл: ${active.path}`,
+  );
+  const { related, manual } = collectIncomingLinks(active.id);
+  const summaryParts = [];
+  if (related.length > 0) {
+    summaryParts.push(`Связи related (${related.length}) очистятся автоматически при пересборке.`);
+  }
+  if (manual.length > 0) {
+    summaryParts.push(`Ручные [[wikilinks]] (${manual.length}) останутся в тексте с предупреждением.`);
+  }
+  setText(
+    byId('delete-backlinks-summary'),
+    summaryParts.length > 0 ? summaryParts.join(' ') : 'Входящих ссылок нет.',
+  );
+  const list = byId('delete-backlinks-list');
+  if (list) {
+    for (const id of related) {
+      list.appendChild(renderDeleteBacklinkEntry({
+        id,
+        title: state.nodesById.get(id)?.title || id,
+      }, 'related'));
+    }
+    for (const id of manual) {
+      list.appendChild(renderDeleteBacklinkEntry({
+        id,
+        title: state.nodesById.get(id)?.title || id,
+      }, 'manual'));
+    }
+  }
+  if (typeof dialog.showModal === 'function') {
+    if (!dialog.open) dialog.showModal();
+  } else {
+    dialog.setAttribute('open', '');
+  }
+  if (cancelButton) cancelButton.focus();
+}
+
+function stripNoteMentions(value, noteId) {
+  if (Array.isArray(value)) {
+    const next = [];
+    for (const item of value) {
+      if (item === noteId) continue;
+      const cleaned = stripNoteMentions(item, noteId);
+      if (cleaned === undefined) continue;
+      if (Array.isArray(cleaned) && cleaned.length === 0) continue;
+      next.push(cleaned);
+    }
+    return next;
+  }
+  if (value && typeof value === 'object') {
+    const next = {};
+    let hasKeys = false;
+    for (const [key, item] of Object.entries(value)) {
+      if (key === noteId) continue;
+      const cleaned = stripNoteMentions(item, noteId);
+      if (cleaned === undefined) continue;
+      if (Array.isArray(cleaned) && cleaned.length === 0) continue;
+      if (cleaned && typeof cleaned === 'object' && !Array.isArray(cleaned)
+        && Object.keys(cleaned).length === 0) continue;
+      next[key] = cleaned;
+      hasKeys = true;
+    }
+    return hasKeys ? next : undefined;
+  }
+  return value;
+}
+
+function removeNoteFromGraphData(graph, noteId) {
+  if (!graph || typeof graph !== 'object') return graph;
+  const nodes = Array.isArray(graph.nodes)
+    ? graph.nodes.filter((node) => node && node.id !== noteId)
+    : graph.nodes;
+  const edges = Array.isArray(graph.edges)
+    ? graph.edges.filter((edge) => edge && edge.from !== noteId && edge.to !== noteId)
+    : graph.edges;
+  let backlinks = graph.backlinks;
+  if (backlinks && typeof backlinks === 'object' && !Array.isArray(backlinks)) {
+    const next = {};
+    for (const [key, value] of Object.entries(backlinks)) {
+      if (key === noteId) continue;
+      next[key] = Array.isArray(value) ? value.filter((id) => id !== noteId) : value;
+    }
+    backlinks = next;
+  }
+  const nextGraph = { ...graph, nodes, edges, backlinks };
+  for (const key of ['tags', 'entities']) {
+    if (!(key in nextGraph)) continue;
+    const cleaned = stripNoteMentions(nextGraph[key], noteId);
+    if (cleaned === undefined) delete nextGraph[key];
+    else nextGraph[key] = cleaned;
+  }
+  return nextGraph;
+}
+
+const POST_DELETE_REBUILD_FALLBACK = 'graph.json и ссылки соседей дочистятся при ближайшем kb ingest на ПК или cron.';
+
+async function runPostDeleteIngest(sessionId) {
+  const config = state.config;
+  if (!config) return;
+  const isCurrent = () => state.sessionId === sessionId && Boolean(state.config);
+  if (!currentOnline()) {
+    showError(`Заметка уже удалена из main. ${POST_DELETE_REBUILD_FALLBACK}`);
+    return;
+  }
+  const controller = new AbortController();
+  const ownsAbort = !state.ingestAbort;
+  if (ownsAbort) state.ingestAbort = controller;
+  const combined = createIngestSignal(controller.signal);
+  try {
+    let baselineRunId = null;
+    try {
+      const runs = await listIngestRuns(config, { signal: combined.signal });
+      if (!isCurrent()) return;
+      baselineRunId = runs.length > 0 && runs[0]?.id !== undefined ? runs[0].id : null;
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (error instanceof GitHubApiError && error.isNetworkError) throw error;
+      if (error && (error.name === 'AbortError' || error.name === 'TimeoutError')) throw error;
+    }
+    if (!isCurrent()) return;
+    const trigger = await triggerIngestWorkflow(config, { signal: combined.signal });
+    if (!isCurrent()) return;
+    const result = await pollIngestRun(config, {
+      baselineRunId,
+      triggeredAt: trigger.dispatchedAt,
+      timeoutMs: INGEST_TIMEOUT_MS,
+      signal: combined.signal,
+    });
+    if (!isCurrent()) return;
+    if (result.conclusion === 'success') {
+      await loadGraphFromNetwork({ showErrors: false });
+      if (!isCurrent()) return;
+      showToast('Заметка удалена, graph.json обновлён.');
+    } else {
+      showError(
+        `Заметка уже удалена из main, но пересборка завершилась со статусом «${result.conclusion}». ${POST_DELETE_REBUILD_FALLBACK}`,
+      );
+    }
+  } catch (error) {
+    if (!isCurrent()) return;
+    const reason = error?.message || 'ошибка пересборки';
+    showError(`Заметка уже удалена из main, но не удалось пересобрать graph.json: ${reason}. ${POST_DELETE_REBUILD_FALLBACK}`);
+  } finally {
+    combined.cleanup();
+    if (ownsAbort && state.ingestAbort === controller) state.ingestAbort = null;
+    updateNetworkStatus();
+  }
+}
+
+async function confirmDelete() {
+  const active = state.activeNote;
+  const config = state.config;
+  if (!active || !config) return;
+  if (!active.sha) {
+    setDeleteError('Нет sha текущей версии — обновите заметку перед удалением.');
+    return;
+  }
+  if (!currentOnline()) {
+    setDeleteError('Нет сети — удаление недоступно. Подключитесь к интернету и повторите.');
+    return;
+  }
+  const sessionId = state.sessionId;
+  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
+  const confirmButton = byId('delete-confirm-button');
+  const cancelButton = byId('delete-cancel-button');
+  if (confirmButton) confirmButton.disabled = true;
+  if (cancelButton) cancelButton.disabled = true;
+  setDeleteError('');
+  showError('');
+  try {
+    await deleteNoteFile(config, active.path, active.sha, 'kb: delete note from ui');
+    if (!isSameSession()) return;
+    try {
+      await runStorageWrite(sessionId, () => state.storage.deleteCachedNote(active.path));
+    } catch {
+      // cache cleanup is best effort after remote delete
+    }
+    if (!isSameSession()) return;
+    const nextGraph = state.graph ? removeNoteFromGraphData(state.graph, active.id) : state.graph;
+    const nextGraphSha = state.graphSha;
+    if (nextGraph) {
+      try {
+        await runStorageWrite(sessionId, () => state.storage.saveGraph(nextGraph, nextGraphSha));
+      } catch {
+        // graph cache save is best effort; UI graph is still updated below
+      }
+      if (!isSameSession()) return;
+      applyGraph(nextGraph, nextGraphSha);
+    }
+    state.activeNote = null;
+    state.editor = null;
+    state.conflict = null;
+    closeDeleteDialog();
+    hideNoteDeleteButton();
+    showView('list');
+    renderAll();
+    if (confirmButton) confirmButton.disabled = false;
+    if (cancelButton) cancelButton.disabled = false;
+    showToast('Заметка удалена из main.');
+    await runPostDeleteIngest(sessionId);
+  } catch (error) {
+    if (!isSameSession()) return;
+    if (error instanceof GitHubApiError && error.isConflict) {
+      const message = 'Конфликт версий (409): заметка изменена в GitHub main. Обновите заметку и повторите удаление.';
+      setDeleteError(message);
+      showError(message);
+      return;
+    }
+    setDeleteError(error?.message || 'Не удалось удалить заметку.');
+  } finally {
+    if (confirmButton) confirmButton.disabled = false;
+    if (cancelButton) cancelButton.disabled = false;
+  }
+}
+
 function clearPrivateDom() {
   clear(byId('notes-list'));
   clear(byId('note-meta'));
@@ -866,6 +1187,7 @@ function clearPrivateDom() {
   clear(byId('note-incoming-list'));
   clear(byId('note-graph'));
   setText(byId('note-title'), '');
+  hideNoteDeleteButton();
   setText(byId('results-count'), 'Нет данных');
   setText(byId('graph-meta'), 'graph.json не загружен');
   const searchInput = byId('search-input');
@@ -890,6 +1212,12 @@ function clearPrivateDom() {
     closeCaptureDialog();
   }
   resetCaptureForm();
+  const deleteDialog = byId('delete-dialog');
+  if (deleteDialog && deleteDialog.open) {
+    closeDeleteDialog();
+  } else {
+    clearDeleteDialogFields();
+  }
   showError('');
 }
 
@@ -949,6 +1277,7 @@ async function handleLogout() {
   state.editor = null;
   state.conflict = null;
   state.outboxCount = 0;
+  closeDeleteDialog();
   if (state.ingestAbort) {
     try {
       state.ingestAbort.abort();
@@ -1088,27 +1417,33 @@ async function overwriteWithConflict() {
 async function discardLocalEdits() {
   const editor = state.editor;
   const conflict = state.conflict;
-  if (!editor || !conflict) return;
+  if (!editor || !conflict || !state.config) return;
+  const sessionId = state.sessionId;
+  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config) && state.editor === editor;
   editor.sha = conflict.remoteSha;
   editor.originalContent = conflict.remoteContent;
   editor.localContent = conflict.remoteContent;
   const textarea = byId('editor-textarea');
   if (textarea) textarea.value = conflict.remoteContent;
-  if (state.activeNote && state.activeNote.id === editor.noteId) {
-    state.activeNote.sha = conflict.remoteSha;
-    state.activeNote.content = conflict.remoteContent;
-    state.activeNote.path = conflict.remotePath || editor.path;
+  const activeNote = state.activeNote;
+  if (activeNote && activeNote.id === editor.noteId) {
+    const path = conflict.remotePath || editor.path;
+    activeNote.sha = conflict.remoteSha;
+    activeNote.content = conflict.remoteContent;
+    activeNote.path = path;
     try {
-      await state.storage.cacheNote({
-        id: state.activeNote.id,
-        path: state.activeNote.path,
+      await runStorageWrite(sessionId, () => state.storage.cacheNote({
+        id: activeNote.id,
+        path,
         sha: conflict.remoteSha,
         content: conflict.remoteContent,
-      });
+      }));
     } catch {
       // cache is optional
     }
+    if (!isSameSession()) return;
   }
+  if (!isSameSession()) return;
   state.conflict = null;
   show(byId('conflict-panel'), false);
   setEditorStatus('');
@@ -1418,6 +1753,9 @@ function bindEvents() {
     showView('list');
   });
   byId('note-edit-button')?.addEventListener('click', openEditor);
+  byId('note-delete-button')?.addEventListener('click', openDeleteDialog);
+  byId('delete-cancel-button')?.addEventListener('click', closeDeleteDialog);
+  byId('delete-confirm-button')?.addEventListener('click', confirmDelete);
   byId('editor-save-button')?.addEventListener('click', saveEditor);
   byId('editor-cancel-button')?.addEventListener('click', () => {
     state.conflict = null;

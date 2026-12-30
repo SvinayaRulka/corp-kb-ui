@@ -394,6 +394,59 @@ test('storage: graph cache and note cache invalidation on generated_at/sha chang
   assert.equal(graphCacheNeedsInvalidation({ graph: graphV1, sha: 'a' }, { graph: graphV1, sha: 'b' }), true);
 });
 
+test('storage: deleteCachedNote removes only the target path and ignores empty path in MemoryBackend', async () => {
+  const { storage } = makeStorage();
+  await storage.cacheNote({ id: 'a', path: 'notes/a.md', sha: 'sa', content: 'A' });
+  await storage.cacheNote({ id: 'b', path: 'notes/b.md', sha: 'sb', content: 'B' });
+
+  await storage.deleteCachedNote('');
+  await storage.deleteCachedNote('   ');
+  await storage.deleteCachedNote(null);
+  await storage.deleteCachedNote(undefined);
+  assert.equal((await storage.listCachedNotes()).length, 2);
+  assert.equal((await storage.getCachedNote('notes/a.md')).sha, 'sa');
+  assert.equal((await storage.getCachedNote('notes/b.md')).sha, 'sb');
+
+  await storage.deleteCachedNote('notes/missing.md');
+  assert.equal((await storage.listCachedNotes()).length, 2);
+
+  await storage.deleteCachedNote('a');
+  assert.equal(await storage.getCachedNote('notes/a.md'), null);
+  assert.equal(await storage.getCachedNote('a'), null);
+  assert.equal((await storage.getCachedNote('notes/b.md')).sha, 'sb');
+  assert.deepEqual((await storage.listCachedNotes()).map((note) => note.path), ['notes/b.md']);
+
+  await storage.deleteCachedNote('notes/b.md');
+  assert.deepEqual(await storage.listCachedNotes(), []);
+});
+
+test('storage: IdbBackend deleteCachedNote removes only the target path and ignores empty path', async () => {
+  const indexedDB = createFakeIndexedDB();
+  const storage = new KbStorage({ localStorage: createMemoryLocalStorage(), indexedDB });
+  await storage.cacheNote({ id: 'a', path: 'notes/a.md', sha: 'sa', content: 'A' });
+  await storage.cacheNote({ id: 'b', path: 'notes/b.md', sha: 'sb', content: 'B' });
+  assert.equal(indexedDB.inspect(DB_NAME).stores.notes.size, 2);
+
+  await storage.deleteCachedNote('');
+  await storage.deleteCachedNote('   ');
+  await storage.deleteCachedNote(null);
+  await storage.deleteCachedNote(undefined);
+  assert.equal(indexedDB.inspect(DB_NAME).stores.notes.size, 2);
+
+  await storage.deleteCachedNote('notes/missing.md');
+  assert.equal(indexedDB.inspect(DB_NAME).stores.notes.size, 2);
+
+  await storage.deleteCachedNote('a');
+  assert.equal(await storage.getCachedNote('notes/a.md'), null);
+  assert.equal(await storage.getCachedNote('a'), null);
+  assert.equal((await storage.getCachedNote('notes/b.md')).sha, 'sb');
+  assert.equal(indexedDB.inspect(DB_NAME).stores.notes.size, 1);
+
+  await storage.deleteCachedNote('notes/b.md');
+  assert.deepEqual(await storage.listCachedNotes(), []);
+  assert.equal(indexedDB.inspect(DB_NAME).stores.notes.size, 0);
+});
+
 test('storage: outbox enqueue/list/remove/update keeps FIFO ids', async () => {
   const { storage } = makeStorage();
   assert.equal(await storage.countOutbox(), 0);

@@ -135,6 +135,7 @@
         <div class="detail-actions">
           <button type="button" id="note-back-button">← К списку</button>
           <button type="button" id="note-edit-button" hidden>Редактировать</button>
+          <button type="button" id="note-delete-button" class="button-danger" hidden>Удалить</button>
         </div>
         <h2 id="note-title" class="note-title"></h2>
         <dl id="note-meta" class="note-meta"></dl>
@@ -230,6 +231,21 @@
         <button type="submit" id="capture-submit-button" class="button-primary">Сохранить в inbox/</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="delete-dialog" class="delete-dialog" aria-labelledby="delete-heading">
+    <div class="delete-form">
+      <h2 id="delete-heading">Удалить заметку?</h2>
+      <p>Заметка будет удалена из репозитория <code>SvinayaRulka/corp-kb</code> в ветке main. Это действие нельзя отменить.</p>
+      <p id="delete-note-info" class="delete-note-info"></p>
+      <p id="delete-backlinks-summary" class="delete-backlinks-summary"></p>
+      <ul id="delete-backlinks-list" class="relation-list delete-backlinks-list"></ul>
+      <p id="delete-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="delete-cancel-button">Отмена</button>
+        <button type="button" id="delete-confirm-button" class="button-danger">Удалить заметку</button>
+      </div>
+    </div>
   </dialog>
 </body>
 </html>

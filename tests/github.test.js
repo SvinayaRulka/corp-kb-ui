@@ -4,6 +4,7 @@ import { decodeBase64, encodeBase64 } from '../js/base64.js';
 import {
   API_BASE_URL,
   API_VERSION,
+  DELETE_COMMIT_MESSAGE,
   GitHubApiError,
   INBOX_COMMIT_MESSAGE,
   INGEST_WORKFLOW_FILE,
@@ -11,6 +12,7 @@ import {
   assertNotePath,
   createAbortError,
   createInboxFile,
+  deleteNoteFile,
   fetchFile,
   fetchGraph,
   isShaMismatchMessage,
@@ -84,6 +86,7 @@ test('github: constants', () => {
   assert.equal(INGEST_WORKFLOW_FILE, 'ingest.yml');
   assert.equal(INBOX_COMMIT_MESSAGE, 'kb: capture from ui');
   assert.equal(UPDATE_COMMIT_MESSAGE, 'kb: update note from ui');
+  assert.equal(DELETE_COMMIT_MESSAGE, 'kb: delete note from ui');
 });
 
 test('github: assertNotePath enforces notes/*.md allowlist', () => {
@@ -377,6 +380,151 @@ test('github: updateNoteFile PUTs strict sha and never retries on conflict', asy
       && error.isValidation === true
       && error.isConflict === false
       && error.code === 'validation',
+  );
+});
+
+test('github: deleteNoteFile DELETEs strict sha and never retries conflict', async () => {
+  const mock = createFetchMock(() => makeResponse(200, {
+    content: null,
+    commit: { sha: 'commit-delete-1' },
+  }));
+  const result = await deleteNoteFile(
+    baseConfig(),
+    'notes/example.md',
+    'old-note-sha',
+    'kb: delete note from ui',
+    { fetchImpl: mock.fetchImpl },
+  );
+  assert.equal(mock.calls.length, 1);
+  const call = mock.calls[0];
+  assert.equal(call.method, 'DELETE');
+  assert.equal(call.url, 'https://api.github.com/repos/SvinayaRulka/corp-kb/contents/notes/example.md');
+  assertRequestHeaders(call, { hasBody: true });
+  assert.deepEqual(call.body, {
+    message: 'kb: delete note from ui',
+    sha: 'old-note-sha',
+    branch: 'main',
+  });
+  assert.deepEqual(result, { path: 'notes/example.md', commit: { sha: 'commit-delete-1' } });
+
+  const defaultMessage = createFetchMock(() => makeResponse(200, {
+    content: null,
+    commit: { sha: 'commit-delete-2' },
+  }));
+  await deleteNoteFile(baseConfig(), 'notes/example.md', 'sha-1', undefined, {
+    fetchImpl: defaultMessage.fetchImpl,
+  });
+  assert.equal(defaultMessage.calls[0].body.message, DELETE_COMMIT_MESSAGE);
+
+  const noCommit = createFetchMock(() => makeResponse(200, { content: null }));
+  const noCommitResult = await deleteNoteFile(baseConfig(), 'notes/example.md', 'sha-1', 'msg', {
+    fetchImpl: noCommit.fetchImpl,
+  });
+  assert.deepEqual(noCommitResult, { path: 'notes/example.md', commit: null });
+
+  for (const badPath of ['.github/workflows/ingest.yml', '../secret.md', 'notes/../secret.md', 'graph.json', 'inbox/a.md', '']) {
+    const unsafe = createFetchMock(() => makeResponse(200, {}));
+    await assert.rejects(
+      deleteNoteFile(baseConfig(), badPath, 'sha-1', 'msg', { fetchImpl: unsafe.fetchImpl }),
+      (error) => error instanceof GitHubApiError && error.code === 'invalid_path' && error.status === 0,
+    );
+    assert.equal(unsafe.calls.length, 0, `unsafe path ${badPath} must not trigger fetch`);
+  }
+
+  for (const badSha of ['', '   ', null, undefined]) {
+    const missing = createFetchMock(() => makeResponse(200, {}));
+    await assert.rejects(
+      deleteNoteFile(baseConfig(), 'notes/example.md', badSha, 'msg', { fetchImpl: missing.fetchImpl }),
+      (error) => error instanceof GitHubApiError && error.code === 'missing_sha' && error.status === 0,
+    );
+    assert.equal(missing.calls.length, 0, 'missing sha must not trigger fetch');
+  }
+
+  const conflict = createFetchMock(() => makeResponse(409, {
+    message: 'notes/example.md is at 123 but expected 456',
+  }));
+  await assert.rejects(
+    deleteNoteFile(baseConfig(), 'notes/example.md', 'old-note-sha', 'msg', {
+      fetchImpl: conflict.fetchImpl,
+    }),
+    (error) => {
+      assert.ok(error instanceof GitHubApiError);
+      assert.equal(error.status, 409);
+      assert.equal(error.code, 'conflict');
+      assert.equal(error.isConflict, true);
+      return true;
+    },
+  );
+  assert.equal(conflict.calls.length, 1, '409 must not trigger silent retry');
+  assert.equal(conflict.calls[0].body.sha, 'old-note-sha');
+
+  const shaMismatch422 = createFetchMock(() => makeResponse(422, {
+    message: 'notes/example.md does not match old-note-sha',
+  }));
+  await assert.rejects(
+    deleteNoteFile(baseConfig(), 'notes/example.md', 'old-note-sha', 'msg', {
+      fetchImpl: shaMismatch422.fetchImpl,
+    }),
+    (error) => error instanceof GitHubApiError
+      && error.status === 409
+      && error.isConflict === true
+      && error.code === 'conflict',
+  );
+  assert.equal(shaMismatch422.calls.length, 1, '422 sha mismatch must not trigger silent retry');
+
+  const validation422 = createFetchMock(() => makeResponse(422, {
+    message: 'Validation Failed',
+    errors: [{ resource: 'Content', field: 'sha', code: 'invalid' }],
+  }));
+  await assert.rejects(
+    deleteNoteFile(baseConfig(), 'notes/example.md', 'old-note-sha', 'msg', {
+      fetchImpl: validation422.fetchImpl,
+    }),
+    (error) => error instanceof GitHubApiError
+      && error.status === 422
+      && error.isValidation === true
+      && error.isConflict === false,
+  );
+  assert.equal(validation422.calls.length, 1);
+
+  const unauthorized = createFetchMock(() => makeResponse(401, { message: 'Bad credentials' }));
+  await assert.rejects(
+    deleteNoteFile(baseConfig(), 'notes/example.md', 'sha-1', 'msg', {
+      fetchImpl: unauthorized.fetchImpl,
+    }),
+    (error) => error.status === 401 && error.isAuthError === true && error.code === 'unauthorized',
+  );
+
+  const forbidden = createFetchMock(() => makeResponse(
+    403,
+    { message: 'Resource not accessible by personal access token' },
+    { 'x-ratelimit-remaining': '4999' },
+  ));
+  await assert.rejects(
+    deleteNoteFile(baseConfig(), 'notes/example.md', 'sha-1', 'msg', {
+      fetchImpl: forbidden.fetchImpl,
+    }),
+    (error) => error.status === 403 && error.isForbidden === true && error.code === 'forbidden',
+  );
+
+  const rateLimit = createFetchMock(() => makeResponse(
+    403,
+    { message: 'API rate limit exceeded' },
+    { 'x-ratelimit-remaining': '0' },
+  ));
+  await assert.rejects(
+    deleteNoteFile(baseConfig(), 'notes/example.md', 'sha-1', 'msg', {
+      fetchImpl: rateLimit.fetchImpl,
+    }),
+    (error) => error.status === 403 && error.isRateLimit === true && error.code === 'rate_limit',
+  );
+
+  const notFound = createFetchMock(() => makeResponse(404, { message: 'Not Found' }));
+  await assert.rejects(
+    deleteNoteFile(baseConfig(), 'notes/example.md', 'sha-1', 'msg', {
+      fetchImpl: notFound.fetchImpl,
+    }),
+    (error) => error.status === 404 && error.isNotFound === true && error.code === 'not_found',
   );
 });
 

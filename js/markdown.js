@@ -505,7 +505,15 @@ export function parseMarkdownDocument(source) {
   return parseMarkdown(source);
 }
 
-function appendInline(parent, nodes, doc) {
+function normalizeExistingIds(existingIds) {
+  if (existingIds === undefined || existingIds === null) return null;
+  if (typeof existingIds.has === 'function') return existingIds;
+  if (Array.isArray(existingIds)) return new Set(existingIds);
+  if (typeof existingIds[Symbol.iterator] === 'function') return new Set(existingIds);
+  return null;
+}
+
+function appendInline(parent, nodes, doc, existingIds = null) {
   for (const node of nodes) {
     switch (node.type) {
       case 'text':
@@ -516,13 +524,13 @@ function appendInline(parent, nodes, doc) {
         break;
       case 'strong': {
         const strong = doc.createElement('strong');
-        appendInline(strong, node.children, doc);
+        appendInline(strong, node.children, doc, existingIds);
         parent.appendChild(strong);
         break;
       }
       case 'em': {
         const em = doc.createElement('em');
-        appendInline(em, node.children, doc);
+        appendInline(em, node.children, doc, existingIds);
         parent.appendChild(em);
         break;
       }
@@ -539,19 +547,30 @@ function appendInline(parent, nodes, doc) {
           anchor.setAttribute('href', href);
           anchor.setAttribute('target', '_blank');
           anchor.setAttribute('rel', 'noopener noreferrer');
-          appendInline(anchor, node.children, doc);
+          appendInline(anchor, node.children, doc, existingIds);
           parent.appendChild(anchor);
         } else {
-          appendInline(parent, node.children, doc);
+          appendInline(parent, node.children, doc, existingIds);
         }
         break;
       }
       case 'wikilink': {
+        const text = node.label || node.id;
+        const isBroken = Boolean(existingIds) && !existingIds.has(node.id);
+        if (isBroken) {
+          const span = doc.createElement('span');
+          span.setAttribute('class', 'wikilink is-broken');
+          span.setAttribute('data-broken-note-id', node.id);
+          span.setAttribute('title', 'Заметка удалена или не найдена');
+          span.textContent = text;
+          parent.appendChild(span);
+          break;
+        }
         const button = doc.createElement('button');
         button.setAttribute('type', 'button');
         button.setAttribute('class', 'wikilink');
         button.setAttribute('data-note-id', node.id);
-        button.textContent = node.label || node.id;
+        button.textContent = text;
         parent.appendChild(button);
         break;
       }
@@ -562,28 +581,28 @@ function appendInline(parent, nodes, doc) {
   }
 }
 
-function renderBlock(block, doc) {
+function renderBlock(block, doc, existingIds = null) {
   switch (block.type) {
     case 'heading': {
       const heading = doc.createElement(`h${block.level}`);
-      appendInline(heading, block.children, doc);
+      appendInline(heading, block.children, doc, existingIds);
       return heading;
     }
     case 'paragraph': {
       const paragraph = doc.createElement('p');
-      appendInline(paragraph, block.children, doc);
+      appendInline(paragraph, block.children, doc, existingIds);
       return paragraph;
     }
     case 'blockquote': {
       const quote = doc.createElement('blockquote');
-      appendInline(quote, block.children, doc);
+      appendInline(quote, block.children, doc, existingIds);
       return quote;
     }
     case 'list': {
       const list = doc.createElement(block.ordered ? 'ol' : 'ul');
       for (const item of block.items) {
         const listItem = doc.createElement('li');
-        appendInline(listItem, item, doc);
+        appendInline(listItem, item, doc, existingIds);
         list.appendChild(listItem);
       }
       return list;
@@ -608,9 +627,10 @@ function renderBlock(block, doc) {
 export function renderMarkdown(markdown, options = {}) {
   const doc = options.document || (typeof document !== 'undefined' ? document : null);
   if (!doc) throw new Error('DOM document недоступен');
+  const existingIds = normalizeExistingIds(options.existingIds);
   const fragment = doc.createDocumentFragment();
   for (const block of parseMarkdown(markdown)) {
-    fragment.appendChild(renderBlock(block, doc));
+    fragment.appendChild(renderBlock(block, doc, existingIds));
   }
   return fragment;
 }

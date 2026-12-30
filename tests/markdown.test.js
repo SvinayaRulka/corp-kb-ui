@@ -311,6 +311,101 @@ test('markdown: XSS payloads stay text and dangerous URLs are neutralized', () =
   assert.equal(buttons[0].textContent, 'Метка');
 });
 
+test('markdown: renderMarkdown marks missing wikilinks broken with existingIds', () => {
+  const source = 'Ссылки: [[note-a|Сосед]] и [[note-b|Удалённая]] и [[note-c]].';
+  const noMatching = createFakeDocument();
+  const fragment = renderMarkdown(source, {
+    document: noMatching,
+    existingIds: new Set(['note-a', 'note-c']),
+  });
+
+  const buttons = allElements(fragment, 'button');
+  assert.equal(buttons.length, 2);
+  assert.deepEqual(
+    buttons.map((button) => [button.getAttribute('data-note-id'), button.textContent]),
+    [['note-a', 'Сосед'], ['note-c', 'note-c']],
+  );
+  for (const button of buttons) {
+    assert.equal(button.getAttribute('class'), 'wikilink');
+    assert.equal(button.getAttribute('data-broken-note-id'), null);
+  }
+
+  const broken = allElements(fragment, 'span');
+  assert.equal(broken.length, 1);
+  assert.equal(broken[0].getAttribute('class'), 'wikilink is-broken');
+  assert.equal(broken[0].getAttribute('data-broken-note-id'), 'note-b');
+  assert.equal(broken[0].getAttribute('data-note-id'), null);
+  assert.equal(broken[0].getAttribute('title'), 'Заметка удалена или не найдена');
+  assert.equal(broken[0].textContent, 'Удалённая');
+
+  const mapFragment = renderMarkdown('[[note-a]] [[note-b]]', {
+    document: createFakeDocument(),
+    existingIds: new Map([['note-a', { id: 'note-a' }]]),
+  });
+  assert.equal(allElements(mapFragment, 'button').length, 1);
+  assert.equal(allElements(mapFragment, 'button')[0].getAttribute('data-note-id'), 'note-a');
+  assert.equal(allElements(mapFragment, 'span').length, 1);
+  assert.equal(allElements(mapFragment, 'span')[0].getAttribute('data-broken-note-id'), 'note-b');
+
+  const arrayFragment = renderMarkdown('[[note-a]] [[note-b]]', {
+    document: createFakeDocument(),
+    existingIds: ['note-b'],
+  });
+  assert.equal(allElements(arrayFragment, 'button').length, 1);
+  assert.equal(allElements(arrayFragment, 'button')[0].getAttribute('data-note-id'), 'note-b');
+  assert.equal(allElements(arrayFragment, 'span').length, 1);
+  assert.equal(allElements(arrayFragment, 'span')[0].getAttribute('data-broken-note-id'), 'note-a');
+
+  const emptyFragment = renderMarkdown('[[note-a|Метка]]', {
+    document: createFakeDocument(),
+    existingIds: new Set(),
+  });
+  assert.equal(allElements(emptyFragment, 'button').length, 0);
+  const emptyBroken = allElements(emptyFragment, 'span');
+  assert.equal(emptyBroken.length, 1);
+  assert.equal(emptyBroken[0].getAttribute('class'), 'wikilink is-broken');
+  assert.equal(emptyBroken[0].getAttribute('data-broken-note-id'), 'note-a');
+  assert.equal(emptyBroken[0].getAttribute('title'), 'Заметка удалена или не найдена');
+  assert.equal(emptyBroken[0].textContent, 'Метка');
+});
+
+test('markdown: broken wikilinks keep XSS payloads as inert text', () => {
+  const payload = "[[evil' onmouseover='x|Метка]] [[<img src=x onerror=alert(1)>]]";
+  const fragment = renderMarkdown(payload, {
+    document: createFakeDocument(),
+    existingIds: new Set(),
+  });
+  assert.equal(allElements(fragment, 'button').length, 0);
+  assert.equal(allElements(fragment, 'img').length, 0);
+  assert.equal(allElements(fragment, 'script').length, 0);
+  const spans = allElements(fragment, 'span');
+  assert.equal(spans.length, 2);
+  assert.equal(spans[0].getAttribute('data-broken-note-id'), "evil' onmouseover='x");
+  assert.equal(spans[0].getAttribute('onmouseover'), null);
+  assert.equal(spans[0].textContent, 'Метка');
+  assert.equal(spans[1].getAttribute('data-broken-note-id'), '<img src=x onerror=alert(1)>');
+  assert.equal(spans[1].getAttribute('title'), 'Заметка удалена или не найдена');
+  assert.equal(spans[1].textContent, '<img src=x onerror=alert(1)>');
+  for (const element of allElements(fragment)) {
+    for (const [name, value] of element.attributes.entries()) {
+      assert.ok(!name.toLowerCase().startsWith('on'), `unexpected event handler attribute ${name}`);
+      assert.ok(!/^\s*(javascript|data|vbscript):/i.test(value), `dangerous attribute value in ${name}`);
+    }
+  }
+});
+
+test('markdown: wikilinks stay buttons when existingIds is omitted or null', () => {
+  for (const options of [{}, { existingIds: null }, { existingIds: undefined }]) {
+    const fragment = renderMarkdown('[[note-a|Сосед]]', {
+      document: createFakeDocument(),
+      ...options,
+    });
+    assert.equal(allElements(fragment, 'button').length, 1);
+    assert.equal(allElements(fragment, 'button')[0].getAttribute('data-note-id'), 'note-a');
+    assert.equal(allElements(fragment, 'span').length, 0);
+  }
+});
+
 test('markdown: renderMarkdown requires a document', () => {
   const previous = globalThis.document;
   try {

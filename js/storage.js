@@ -364,6 +364,12 @@ export class KbStorage {
     await this.backend.delete('notes', this.normalizeNotePath(idOrPath));
   }
 
+  async deleteCachedNote(path) {
+    const value = String(path ?? '').trim();
+    if (!value) return;
+    await this.backend.delete('notes', this.normalizeNotePath(value));
+  }
+
   async clearNotesCache() {
     await this.backend.clear('notes');
   }
