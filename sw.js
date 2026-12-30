@@ -1,4 +1,4 @@
-const CACHE_NAME = 'corp-kb-ui-shell-v5';
+const CACHE_NAME = 'corp-kb-ui-shell-v6';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,11 @@ const SHELL_ASSETS = [
   './icons/icon-192.png',
   './icons/icon-512.png',
   './js/app.js',
+  './js/app-ui.js',
+  './js/app-sync.js',
+  './js/app-notes.js',
+  './js/app-delete.js',
+  './js/app-editor.js',
   './js/base64.js',
   './js/github.js',
   './js/inbox.js',
