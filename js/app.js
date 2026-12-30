@@ -56,8 +56,11 @@ function createDefaultFilters() {
   };
 }
 
+const pendingStorageWrites = new Set();
+
 const state = {
   storage: null,
+  sessionId: 0,
   config: null,
   graph: null,
   graphSha: '',
@@ -79,6 +82,17 @@ function byId(id) {
 function show(node, visible) {
   if (!node) return;
   node.hidden = !visible;
+}
+
+async function runStorageWrite(sessionId, writeFn) {
+  if (state.sessionId !== sessionId || !state.config) return null;
+  const promise = Promise.resolve().then(writeFn);
+  pendingStorageWrites.add(promise);
+  try {
+    return await promise;
+  } finally {
+    pendingStorageWrites.delete(promise);
+  }
 }
 
 function clear(node) {
@@ -448,13 +462,14 @@ function renderAll() {
   }
 }
 
-async function refreshOutboxBadge() {
+async function refreshOutboxBadge(sessionId = state.sessionId) {
   let count = 0;
   try {
     count = state.storage ? await state.storage.countOutbox() : 0;
   } catch {
     count = 0;
   }
+  if (state.sessionId !== sessionId || !state.config) return;
   state.outboxCount = count;
   setText(byId('outbox-count'), String(count));
   const syncButton = byId('outbox-sync-button');
@@ -635,7 +650,10 @@ function showNoteError(message) {
 }
 
 async function openNote(noteId) {
-  if (!noteId || !state.config) return;
+  const config = state.config;
+  if (!noteId || !config) return;
+  const sessionId = state.sessionId;
+  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
   const node = state.nodesById.get(noteId);
   let path;
   try {
@@ -677,19 +695,20 @@ async function openNote(noteId) {
   }
 
   try {
-    const file = await fetchFile(state.config, path);
-    if (state.activeNote !== active) return;
+    const file = await fetchFile(config, path);
+    if (!isSameSession() || state.activeNote !== active) return;
     active.sha = file.sha;
     active.content = file.content;
     active.path = path;
     try {
-      await state.storage.cacheNote({ id: noteId, path: active.path, sha: file.sha, content: file.content });
+      await runStorageWrite(sessionId, () => state.storage.cacheNote({ id: noteId, path: active.path, sha: file.sha, content: file.content }));
     } catch {
       // cache is optional
     }
+    if (!isSameSession() || state.activeNote !== active) return;
     renderActiveNote();
   } catch (error) {
-    if (state.activeNote !== active) return;
+    if (!isSameSession() || state.activeNote !== active) return;
     if (!cached) {
       showNoteError(error?.message || 'Не удалось открыть заметку.');
     } else {
@@ -700,23 +719,29 @@ async function openNote(noteId) {
 
 async function loadGraphFromNetwork(options = {}) {
   const showErrors = options.showErrors !== false;
-  if (!state.config || !currentOnline()) return false;
+  const config = state.config;
+  if (!config || !currentOnline()) return false;
+  const sessionId = state.sessionId;
+  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
   const refreshButton = byId('refresh-button');
   if (refreshButton) {
     refreshButton.dataset.busy = '1';
     refreshButton.disabled = true;
   }
   try {
-    const { graph, sha } = await fetchGraph(state.config);
+    const { graph, sha } = await fetchGraph(config);
+    if (!isSameSession()) return false;
     try {
-      await state.storage.saveGraph(graph, sha);
+      await runStorageWrite(sessionId, () => state.storage.saveGraph(graph, sha));
     } catch {
       // cache is optional; UI still gets fresh graph
     }
+    if (!isSameSession()) return false;
     applyGraph(graph, sha);
     renderAll();
     return true;
   } catch (error) {
+    if (!isSameSession()) return false;
     if (showErrors) showError(error?.message || 'Не удалось обновить graph.json.');
     return false;
   } finally {
@@ -729,7 +754,10 @@ async function loadGraphFromNetwork(options = {}) {
 
 async function flushOutbox(options = {}) {
   const silent = Boolean(options.silent);
-  if (!state.config) return null;
+  const config = state.config;
+  if (!config) return null;
+  const sessionId = state.sessionId;
+  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
   if (!currentOnline()) {
     if (!silent) showToast('Нет сети — синхронизация очереди отложена.');
     return null;
@@ -737,8 +765,15 @@ async function flushOutbox(options = {}) {
   const button = byId('outbox-sync-button');
   if (button) button.disabled = true;
   try {
-    const result = await state.storage.flushOutbox((item) => createInboxFile(state.config, item.filename, item.content));
-    await refreshOutboxBadge();
+    const result = await state.storage.flushOutbox((item) => {
+      if (!isSameSession()) {
+        throw new GitHubApiError('Сессия завершена.', { status: 0, code: 'network' });
+      }
+      return createInboxFile(config, item.filename, item.content);
+    });
+    if (!isSameSession()) return null;
+    await refreshOutboxBadge(sessionId);
+    if (!isSameSession()) return null;
     if (result.sent.length > 0) {
       showToast(`Отправлено из офлайн-очереди: ${result.sent.length}.`);
     } else if (!silent && result.remaining.length === 0) {
@@ -755,6 +790,7 @@ async function flushOutbox(options = {}) {
     }
     return result;
   } catch (error) {
+    if (!isSameSession()) return null;
     if (!silent) showError(error?.message || 'Не удалось синхронизировать очередь.');
     return null;
   } finally {
@@ -763,6 +799,9 @@ async function flushOutbox(options = {}) {
 }
 
 async function enterApp(config, preloaded = null) {
+  state.sessionId += 1;
+  const sessionId = state.sessionId;
+  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
   state.config = config;
   show(byId('login-screen'), false);
   show(byId('app-screen'), true);
@@ -779,6 +818,7 @@ async function enterApp(config, preloaded = null) {
     } catch {
       cached = null;
     }
+    if (!isSameSession()) return;
     if (cached && cached.graph) {
       applyGraph(cached.graph, cached.sha || '');
       renderAll();
@@ -795,7 +835,9 @@ async function enterApp(config, preloaded = null) {
     }
   }
 
-  await refreshOutboxBadge();
+  if (!isSameSession()) return;
+  await refreshOutboxBadge(sessionId);
+  if (!isSameSession()) return;
   if (currentOnline() && state.outboxCount > 0) {
     await flushOutbox({ silent: true });
   }
@@ -898,19 +940,7 @@ async function handleLogin(event) {
 async function handleLogout() {
   const confirmed = window.confirm('Сбросить PAT и удалить все локальные данные (кеш заметок и офлайн-очередь) на этом устройстве?');
   if (!confirmed) return;
-  if (state.ingestAbort) {
-    try {
-      state.ingestAbort.abort();
-    } catch {
-      // ignore abort errors
-    }
-    state.ingestAbort = null;
-  }
-  try {
-    await state.storage.wipeAll();
-  } catch (error) {
-    showError(`Не удалось полностью очистить локальные данные: ${error?.message || 'ошибка'}`);
-  }
+  state.sessionId += 1;
   state.config = null;
   state.graph = null;
   state.graphSha = '';
@@ -919,6 +949,22 @@ async function handleLogout() {
   state.editor = null;
   state.conflict = null;
   state.outboxCount = 0;
+  if (state.ingestAbort) {
+    try {
+      state.ingestAbort.abort();
+    } catch {
+      // ignore abort errors
+    }
+    state.ingestAbort = null;
+  }
+  if (pendingStorageWrites.size > 0) {
+    await Promise.allSettled([...pendingStorageWrites]);
+  }
+  try {
+    await state.storage.wipeAll();
+  } catch (error) {
+    showError(`Не удалось полностью очистить локальные данные: ${error?.message || 'ошибка'}`);
+  }
   state.theme = 'auto';
   applyTheme();
   showLogin();
@@ -949,10 +995,13 @@ function openEditor() {
   if (textarea) textarea.focus();
 }
 
-async function handleConflict(editor, localContent) {
+async function handleConflict(editor, localContent, sessionId, config) {
+  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config) && state.editor === editor;
+  if (!isSameSession()) return;
   setEditorStatus('Конфликт версий: файл изменён в GitHub. Загружаем свежую версию…', true);
   try {
-    const remote = await fetchFile(state.config, editor.path);
+    const remote = await fetchFile(config, editor.path);
+    if (!isSameSession()) return;
     state.conflict = {
       remoteContent: remote.content,
       remoteSha: remote.sha,
@@ -963,13 +1012,17 @@ async function handleConflict(editor, localContent) {
     show(byId('conflict-panel'), true);
     setEditorStatus('Файл изменён в GitHub. Сравните версии и выберите действие.', true);
   } catch (error) {
+    if (!isSameSession()) return;
     setEditorStatus(`Конфликт версий, но свежую версию не удалось загрузить: ${error?.message || 'ошибка сети'}`, true);
   }
 }
 
 async function saveEditor() {
   const editor = state.editor;
-  if (!editor) return;
+  const config = state.config;
+  if (!editor || !config) return;
+  const sessionId = state.sessionId;
+  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config) && state.editor === editor;
   const textarea = byId('editor-textarea');
   const content = textarea ? textarea.value : '';
   editor.localContent = content;
@@ -983,7 +1036,8 @@ async function saveEditor() {
   if (overwriteButton) overwriteButton.disabled = true;
   setEditorStatus('Сохранение…');
   try {
-    const result = await updateNoteFile(state.config, editor.path, content, editor.sha, 'kb: update note from ui');
+    const result = await updateNoteFile(config, editor.path, content, editor.sha, 'kb: update note from ui');
+    if (!isSameSession()) return;
     editor.sha = result.sha;
     editor.originalContent = content;
     state.conflict = null;
@@ -993,23 +1047,25 @@ async function saveEditor() {
       state.activeNote.content = content;
       state.activeNote.path = result.path || editor.path;
       try {
-        await state.storage.cacheNote({
+        await runStorageWrite(sessionId, () => state.storage.cacheNote({
           id: state.activeNote.id,
           path: state.activeNote.path,
           sha: result.sha,
           content,
-        });
+        }));
       } catch {
         // cache is optional
       }
+      if (!isSameSession()) return;
     }
     setEditorStatus('Сохранено.');
     showView('detail');
     renderActiveNote();
     showToast('Заметка сохранена.');
   } catch (error) {
+    if (!isSameSession()) return;
     if (error instanceof GitHubApiError && error.isConflict) {
-      await handleConflict(editor, content);
+      await handleConflict(editor, content, sessionId, config);
     } else {
       setEditorStatus(error?.message || 'Не удалось сохранить заметку.', true);
     }
@@ -1100,6 +1156,10 @@ function resetCaptureForm() {
 
 async function submitCapture(event) {
   event.preventDefault();
+  const config = state.config;
+  if (!config) return;
+  const sessionId = state.sessionId;
+  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
   const text = byId('capture-text')?.value || '';
   const url = byId('capture-url')?.value.trim() || '';
   const note = byId('capture-note')?.value.trim() || '';
@@ -1117,27 +1177,32 @@ async function submitCapture(event) {
   if (submitButton) submitButton.disabled = true;
   try {
     const enqueue = async () => {
-      await state.storage.enqueueOutbox({
+      if (!isSameSession()) return false;
+      await runStorageWrite(sessionId, () => state.storage.enqueueOutbox({
         filename: documentData.filename,
         content: documentData.content,
-      });
-      await refreshOutboxBadge();
+      }));
+      if (!isSameSession()) return false;
+      await refreshOutboxBadge(sessionId);
+      return isSameSession();
     };
     if (!currentOnline()) {
-      await enqueue();
+      if (!(await enqueue())) return;
       closeCaptureDialog();
       resetCaptureForm();
       showToast('Нет сети — фрагмент сохранён в офлайн-очередь.');
       return;
     }
     try {
-      await createInboxFile(state.config, documentData.filename, documentData.content);
+      await createInboxFile(config, documentData.filename, documentData.content);
+      if (!isSameSession()) return;
       closeCaptureDialog();
       resetCaptureForm();
       showToast('Фрагмент сохранён в inbox/. Нажмите «Разобрать», чтобы создать заметку.');
     } catch (error) {
+      if (!isSameSession()) return;
       if (error instanceof GitHubApiError && error.isNetworkError) {
-        await enqueue();
+        if (!(await enqueue())) return;
         closeCaptureDialog();
         resetCaptureForm();
         showToast('Сеть недоступна — фрагмент сохранён в офлайн-очередь.');
@@ -1146,6 +1211,7 @@ async function submitCapture(event) {
       setCaptureError(error?.message || 'Не удалось сохранить фрагмент.');
     }
   } catch (error) {
+    if (!isSameSession()) return;
     setCaptureError(error?.message || 'Не удалось сохранить фрагмент.');
   } finally {
     if (submitButton) submitButton.disabled = false;
@@ -1223,6 +1289,7 @@ async function runIngest() {
     const result = await pollIngestRun(state.config, {
       baselineRunId,
       triggeredAt: trigger.dispatchedAt,
+      timeoutMs: INGEST_TIMEOUT_MS,
       signal: combined.signal,
       onProgress: (progress) => {
         if (!isCurrent()) return;

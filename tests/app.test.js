@@ -935,3 +935,88 @@ test('app: cancelled logout confirmation keeps app and data intact', async () =>
     assert.equal(byClass(document, 'note-card-button').length, 3);
   });
 });
+
+test('app: logout during in-flight refresh and capture keeps DOM and storage empty', async () => {
+  // Scenario A: refresh in flight when logout happens
+  await withApp({ config: testConfig() }, async ({ document, localStorage, mock }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'initial graph loaded');
+
+    let releaseRefresh;
+    const refreshStarted = new Promise((resolve) => {
+      mock.state.fail = ({ method, pathname }) => {
+        if (method === 'GET' && pathname.endsWith('/contents/graph.json')) {
+          resolve();
+          return new Promise((done) => {
+            releaseRefresh = () => {
+              mock.state.fail = null;
+              done(null);
+            };
+          });
+        }
+        return null;
+      };
+    });
+
+    fireEvent(document.getElementById('refresh-button'), 'click');
+    await refreshStarted;
+
+    fireEvent(document.getElementById('logout-button'), 'click');
+    await waitFor(
+      () => document.getElementById('login-screen').hidden === false
+        && document.getElementById('app-screen').hidden === true,
+      'logout completed',
+    );
+
+    releaseRefresh();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(document.getElementById('login-screen').hidden, false);
+    assert.equal(document.getElementById('app-screen').hidden, true);
+    assert.equal(document.getElementById('notes-list').childNodes.length, 0);
+    assert.equal(document.getElementById('filter-tag').options.length, 1);
+    assert.equal(document.getElementById('filter-entity').options.length, 1);
+    assert.equal(document.getElementById('graph-meta').textContent, 'graph.json не загружен');
+    assert.equal(localStorage.getItem(CONFIG_STORAGE_KEY), null);
+  });
+
+  // Scenario B: capture in flight fails with network error after logout
+  await withApp({ config: testConfig() }, async ({ document, mock }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'initial graph loaded');
+
+    let rejectCapture;
+    const captureStarted = new Promise((resolve) => {
+      mock.state.fail = ({ method, pathname }) => {
+        if (method === 'PUT' && pathname.includes('/contents/inbox/')) {
+          resolve();
+          return new Promise((_, reject) => {
+            rejectCapture = () => {
+              mock.state.fail = null;
+              reject(new TypeError('Failed to fetch'));
+            };
+          });
+        }
+        return null;
+      };
+    });
+
+    fireEvent(document.getElementById('new-note-button'), 'click');
+    document.getElementById('capture-text').value = 'Секретный фрагмент в полёте';
+    fireEvent(document.getElementById('capture-form'), 'submit');
+    await captureStarted;
+
+    fireEvent(document.getElementById('logout-button'), 'click');
+    await waitFor(
+      () => document.getElementById('login-screen').hidden === false
+        && document.getElementById('app-screen').hidden === true,
+      'logout completed during capture',
+    );
+
+    rejectCapture();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(document.getElementById('outbox-count').textContent, '0');
+    assert.equal(document.getElementById('outbox-sync-button').classList.contains('has-items'), false);
+    assert.equal(document.getElementById('login-screen').hidden, false);
+    assert.equal(document.getElementById('app-screen').hidden, true);
+  });
+});

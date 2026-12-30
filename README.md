@@ -136,13 +136,13 @@ python3 -m http.server 8080
 ```bash
 node --test
 node --test tests/app.test.js
-node --check js/*.js sw.js tests/*.test.js
+for f in js/*.js sw.js tests/*.test.js tests/dom-shim.js; do node --check "$f" || exit 1; done
 ```
 
 Проверка синтаксиса в fish:
 
 ```fish
-for f in js/*.js sw.js tests/*.test.js; node --check $f; end
+for f in js/*.js sw.js tests/*.test.js tests/dom-shim.js; node --check $f; end
 ```
 
 `tests/storage.test.js` проверяет настоящий `IdbBackend` через компактный
