@@ -196,7 +196,12 @@ manifest.json       Web App Manifest
 sw.js               Service Worker (кеш только статической оболочки)
 .nojekyll           отключение Jekyll на GitHub Pages
 js/
-  app.js            связывание UI, поиска, редактора, очереди и ingest
+  app.js            composition root: состояние, вход/выход и связывание контроллеров
+  app-ui.js         DOM-хелперы, тема, статусы и общие метки
+  app-sync.js       загрузка графа, офлайн-очередь и ingest
+  app-notes.js      граф, фильтры и отображение заметок/связей
+  app-delete.js     удаление заметки и фоновая пересборка графа
+  app-editor.js     редактор, конфликты версий и быстрый захват
   base64.js         UTF-8 Base64 encode/decode
   github.js         GitHub REST API клиент и polling workflow
   inbox.js          имя файла inbox/ и YAML frontmatter

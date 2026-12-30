@@ -10,6 +10,11 @@ const exists = (relativePath) => fs.existsSync(path.join(ROOT, relativePath));
 
 const EXPECTED_JS = [
   'app.js',
+  'app-ui.js',
+  'app-sync.js',
+  'app-notes.js',
+  'app-delete.js',
+  'app-editor.js',
   'base64.js',
   'github.js',
   'graph.js',
