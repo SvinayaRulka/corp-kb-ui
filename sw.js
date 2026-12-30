@@ -1,4 +1,4 @@
-const CACHE_NAME = 'corp-kb-ui-shell-v4';
+const CACHE_NAME = 'corp-kb-ui-shell-v5';
 const SHELL_ASSETS = [
   './',
   './index.html',

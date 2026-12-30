@@ -406,6 +406,20 @@ test('markdown: wikilinks stay buttons when existingIds is omitted or null', () 
   }
 });
 
+test('markdown: string existingIds is ignored and wikilinks stay buttons', () => {
+  const fragment = renderMarkdown('[[note-a|Сосед]] [[a]]', {
+    document: createFakeDocument(),
+    existingIds: 'abc',
+  });
+  const buttons = allElements(fragment, 'button');
+  assert.equal(buttons.length, 2);
+  assert.equal(buttons[0].getAttribute('data-note-id'), 'note-a');
+  assert.equal(buttons[0].textContent, 'Сосед');
+  assert.equal(buttons[1].getAttribute('data-note-id'), 'a');
+  assert.equal(buttons[1].textContent, 'a');
+  assert.equal(allElements(fragment, 'span').length, 0);
+});
+
 test('markdown: renderMarkdown requires a document', () => {
   const previous = globalThis.document;
   try {

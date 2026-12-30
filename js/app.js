@@ -1,4 +1,5 @@
 import {
+  DELETE_COMMIT_MESSAGE,
   GitHubApiError,
   assertNotePath,
   createInboxFile,
@@ -72,6 +73,7 @@ const state = {
   conflict: null,
   outboxCount: 0,
   ingestAbort: null,
+  deleteInFlight: null,
   toastTimer: null,
   theme: 'auto',
 };
@@ -265,7 +267,7 @@ function updateNetworkStatus() {
   if (ingestButton) ingestButton.disabled = !online || Boolean(state.ingestAbort);
   const deleteButton = byId('note-delete-button');
   if (deleteButton) {
-    deleteButton.disabled = !online || deleteButton.hidden || !state.activeNote?.sha;
+    deleteButton.disabled = !online || deleteButton.hidden || !state.activeNote?.sha || Boolean(state.deleteInFlight);
   }
 }
 
@@ -625,7 +627,7 @@ function renderActiveNote() {
   const deleteButton = byId('note-delete-button');
   if (deleteButton) {
     deleteButton.hidden = !active.sha;
-    deleteButton.disabled = !active.sha || !currentOnline();
+    deleteButton.disabled = !active.sha || !currentOnline() || Boolean(state.deleteInFlight);
   }
 }
 
@@ -944,6 +946,7 @@ function renderDeleteBacklinkEntry(entry, kind) {
 }
 
 function openDeleteDialog() {
+  if (state.deleteInFlight) return;
   const active = state.activeNote;
   if (!active || !state.config) return;
   if (!active.sha) {
@@ -1068,9 +1071,13 @@ async function runPostDeleteIngest(sessionId) {
     showError(`Заметка уже удалена из main. ${POST_DELETE_REBUILD_FALLBACK}`);
     return;
   }
+  if (state.ingestAbort) {
+    showError('Заметка уже удалена из main, но пересборка уже идёт. graph.json обновится после текущего прогона или при ближайшем kb ingest на ПК или cron.');
+    return;
+  }
   const controller = new AbortController();
-  const ownsAbort = !state.ingestAbort;
-  if (ownsAbort) state.ingestAbort = controller;
+  state.ingestAbort = controller;
+  updateNetworkStatus();
   const combined = createIngestSignal(controller.signal);
   try {
     let baselineRunId = null;
@@ -1108,12 +1115,13 @@ async function runPostDeleteIngest(sessionId) {
     showError(`Заметка уже удалена из main, но не удалось пересобрать graph.json: ${reason}. ${POST_DELETE_REBUILD_FALLBACK}`);
   } finally {
     combined.cleanup();
-    if (ownsAbort && state.ingestAbort === controller) state.ingestAbort = null;
+    if (state.ingestAbort === controller) state.ingestAbort = null;
     updateNetworkStatus();
   }
 }
 
 async function confirmDelete() {
+  if (state.deleteInFlight) return;
   const active = state.activeNote;
   const config = state.config;
   if (!active || !config) return;
@@ -1127,14 +1135,18 @@ async function confirmDelete() {
   }
   const sessionId = state.sessionId;
   const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
+  const deleteToken = { sessionId, noteId: active.id, path: active.path };
+  state.deleteInFlight = deleteToken;
   const confirmButton = byId('delete-confirm-button');
   const cancelButton = byId('delete-cancel-button');
   if (confirmButton) confirmButton.disabled = true;
   if (cancelButton) cancelButton.disabled = true;
+  updateNetworkStatus();
   setDeleteError('');
   showError('');
+  let deleted = false;
   try {
-    await deleteNoteFile(config, active.path, active.sha, 'kb: delete note from ui');
+    await deleteNoteFile(config, active.path, active.sha, DELETE_COMMIT_MESSAGE);
     if (!isSameSession()) return;
     try {
       await runStorageWrite(sessionId, () => state.storage.deleteCachedNote(active.path));
@@ -1153,17 +1165,16 @@ async function confirmDelete() {
       if (!isSameSession()) return;
       applyGraph(nextGraph, nextGraphSha);
     }
-    state.activeNote = null;
-    state.editor = null;
-    state.conflict = null;
-    closeDeleteDialog();
-    hideNoteDeleteButton();
-    showView('list');
+    if (state.activeNote === active) {
+      state.activeNote = null;
+      state.editor = null;
+      state.conflict = null;
+      clearActiveNoteDom();
+      closeDeleteDialog();
+      showView('list');
+    }
     renderAll();
-    if (confirmButton) confirmButton.disabled = false;
-    if (cancelButton) cancelButton.disabled = false;
-    showToast('Заметка удалена из main.');
-    await runPostDeleteIngest(sessionId);
+    deleted = true;
   } catch (error) {
     if (!isSameSession()) return;
     if (error instanceof GitHubApiError && error.isConflict) {
@@ -1174,27 +1185,25 @@ async function confirmDelete() {
     }
     setDeleteError(error?.message || 'Не удалось удалить заметку.');
   } finally {
-    if (confirmButton) confirmButton.disabled = false;
-    if (cancelButton) cancelButton.disabled = false;
+    if (state.deleteInFlight === deleteToken) {
+      state.deleteInFlight = null;
+      if (confirmButton) confirmButton.disabled = false;
+      if (cancelButton) cancelButton.disabled = false;
+      updateNetworkStatus();
+    }
   }
+  if (!deleted || !isSameSession()) return;
+  showToast('Заметка удалена из main.');
+  await runPostDeleteIngest(sessionId);
 }
 
-function clearPrivateDom() {
-  clear(byId('notes-list'));
+function clearActiveNoteDom() {
+  setText(byId('note-title'), '');
   clear(byId('note-meta'));
   clear(byId('note-body'));
   clear(byId('note-outgoing-list'));
   clear(byId('note-incoming-list'));
   clear(byId('note-graph'));
-  setText(byId('note-title'), '');
-  hideNoteDeleteButton();
-  setText(byId('results-count'), 'Нет данных');
-  setText(byId('graph-meta'), 'graph.json не загружен');
-  const searchInput = byId('search-input');
-  if (searchInput) searchInput.value = '';
-  resetFilterSelects();
-  const tokenInput = byId('login-token');
-  if (tokenInput) tokenInput.value = '';
   const textarea = byId('editor-textarea');
   if (textarea) textarea.value = '';
   setText(byId('editor-path'), '');
@@ -1202,6 +1211,19 @@ function clearPrivateDom() {
   show(byId('conflict-panel'), false);
   setText(byId('conflict-local'), '');
   setText(byId('conflict-remote'), '');
+  hideNoteDeleteButton();
+}
+
+function clearPrivateDom() {
+  clear(byId('notes-list'));
+  clearActiveNoteDom();
+  setText(byId('results-count'), 'Нет данных');
+  setText(byId('graph-meta'), 'graph.json не загружен');
+  const searchInput = byId('search-input');
+  if (searchInput) searchInput.value = '';
+  resetFilterSelects();
+  const tokenInput = byId('login-token');
+  if (tokenInput) tokenInput.value = '';
   setText(byId('outbox-count'), '0');
   const syncButton = byId('outbox-sync-button');
   if (syncButton) syncButton.classList.remove('has-items');
@@ -1229,6 +1251,7 @@ function showLogin(message = '') {
   state.activeNote = null;
   state.editor = null;
   state.conflict = null;
+  state.deleteInFlight = null;
   state.filters = createDefaultFilters();
   setLoginError(message);
 }
@@ -1276,6 +1299,7 @@ async function handleLogout() {
   state.activeNote = null;
   state.editor = null;
   state.conflict = null;
+  state.deleteInFlight = null;
   state.outboxCount = 0;
   closeDeleteDialog();
   if (state.ingestAbort) {
@@ -1756,6 +1780,13 @@ function bindEvents() {
   byId('note-delete-button')?.addEventListener('click', openDeleteDialog);
   byId('delete-cancel-button')?.addEventListener('click', closeDeleteDialog);
   byId('delete-confirm-button')?.addEventListener('click', confirmDelete);
+  const deleteDialog = byId('delete-dialog');
+  deleteDialog?.addEventListener('cancel', (event) => {
+    if (state.deleteInFlight) event.preventDefault();
+  });
+  deleteDialog?.addEventListener('close', () => {
+    clearDeleteDialogFields();
+  });
   byId('editor-save-button')?.addEventListener('click', saveEditor);
   byId('editor-cancel-button')?.addEventListener('click', () => {
     state.conflict = null;

@@ -1503,3 +1503,430 @@ test('app: broken wikilink renders inert span and click does not fetch while liv
       && request.pathname.endsWith('/contents/notes/gamma.md')));
   });
 });
+
+test('app: delete dialog cancel/close clears fields and blocks Escape while DELETE is in flight', async () => {
+  const mock = createMockGithub();
+  let releaseDelete;
+  const deleteStarted = new Promise((resolve) => {
+    mock.state.fail = ({ method, pathname }) => {
+      if (method === 'DELETE' && pathname.endsWith('/contents/notes/beta.md')) {
+        resolve();
+        return new Promise((done) => {
+          releaseDelete = () => {
+            mock.state.fail = null;
+            done(null);
+          };
+        });
+      }
+      return null;
+    };
+  });
+
+  await withApp({ config: testConfig(), mock }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(
+      byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'beta'),
+      'click',
+    );
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Beta Home'
+        && document.getElementById('note-delete-button').disabled === false,
+      'beta opened',
+    );
+
+    const dialog = document.getElementById('delete-dialog');
+    fireEvent(document.getElementById('note-delete-button'), 'click');
+    assert.equal(dialog.open, true);
+    assert.notEqual(document.getElementById('delete-note-info').textContent, '');
+    assert.notEqual(document.getElementById('delete-backlinks-summary').textContent, '');
+    assert.ok(document.getElementById('delete-backlinks-list').childNodes.length > 0);
+
+    // Not in flight: cancel is not prevented, native close clears private fields
+    const idleCancel = {
+      type: 'cancel',
+      cancelable: true,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    dialog.dispatchEvent(idleCancel);
+    assert.equal(idleCancel.defaultPrevented, false);
+
+    dialog.open = false;
+    fireEvent(dialog, 'close');
+    assert.equal(document.getElementById('delete-note-info').textContent, '');
+    assert.equal(document.getElementById('delete-backlinks-summary').textContent, '');
+    assert.equal(document.getElementById('delete-backlinks-list').childNodes.length, 0);
+    assert.equal(document.getElementById('delete-error').textContent, '');
+    assert.equal(document.getElementById('delete-error').hidden, true);
+
+    // Re-open and start DELETE
+    fireEvent(document.getElementById('note-delete-button'), 'click');
+    assert.equal(dialog.open, true);
+    fireEvent(document.getElementById('delete-confirm-button'), 'click');
+    await deleteStarted;
+
+    assert.equal(document.getElementById('note-delete-button').disabled, true);
+    assert.equal(document.getElementById('delete-confirm-button').disabled, true);
+    assert.equal(document.getElementById('delete-cancel-button').disabled, true);
+
+    const inFlightCancel = {
+      type: 'cancel',
+      cancelable: true,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+    };
+    dialog.dispatchEvent(inFlightCancel);
+    assert.equal(inFlightCancel.defaultPrevented, true);
+
+    releaseDelete();
+    await waitFor(
+      () => document.getElementById('list-view').hidden === false
+        && dialog.open === false
+        && byClass(document, 'note-card-button').length === 2,
+      'delete finished',
+    );
+  });
+});
+
+test('app: double confirmDelete while DELETE is in flight sends only one DELETE', async () => {
+  const mock = createMockGithub();
+  let releaseDelete;
+  const deleteStarted = new Promise((resolve) => {
+    mock.state.fail = ({ method, pathname }) => {
+      if (method === 'DELETE' && pathname.endsWith('/contents/notes/beta.md')) {
+        resolve();
+        return new Promise((done) => {
+          releaseDelete = () => {
+            mock.state.fail = null;
+            done(null);
+          };
+        });
+      }
+      return null;
+    };
+  });
+
+  await withApp({ config: testConfig(), mock }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(
+      byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'beta'),
+      'click',
+    );
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Beta Home'
+        && document.getElementById('note-delete-button').disabled === false,
+      'beta opened',
+    );
+
+    fireEvent(document.getElementById('note-delete-button'), 'click');
+    const confirmButton = document.getElementById('delete-confirm-button');
+    fireEvent(confirmButton, 'click');
+    await deleteStarted;
+
+    // Repeated confirmDelete and openDeleteDialog calls during flight must be ignored
+    fireEvent(confirmButton, 'click');
+    fireEvent(confirmButton, 'click');
+    fireEvent(document.getElementById('note-delete-button'), 'click');
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    assert.equal(mock.requests.filter((request) => request.method === 'DELETE').length, 1);
+
+    releaseDelete();
+    await waitFor(
+      () => document.getElementById('list-view').hidden === false
+        && byClass(document, 'note-card-button').length === 2,
+      'single delete finished',
+    );
+    assert.equal(mock.requests.filter((request) => request.method === 'DELETE').length, 1);
+  });
+});
+
+test('app: logout during in-flight DELETE leaves DOM and storage empty without triggering ingest', async () => {
+  const mock = createMockGithub();
+  let releaseDelete;
+  const deleteStarted = new Promise((resolve) => {
+    mock.state.fail = ({ method, pathname }) => {
+      if (method === 'DELETE' && pathname.endsWith('/contents/notes/beta.md')) {
+        resolve();
+        return new Promise((done) => {
+          releaseDelete = () => {
+            mock.state.fail = null;
+            done(null);
+          };
+        });
+      }
+      return null;
+    };
+  });
+
+  await withApp({ config: testConfig(), mock }, async ({ document, localStorage }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(
+      byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'beta'),
+      'click',
+    );
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Beta Home'
+        && document.getElementById('note-delete-button').disabled === false,
+      'beta opened',
+    );
+
+    fireEvent(document.getElementById('note-delete-button'), 'click');
+    fireEvent(document.getElementById('delete-confirm-button'), 'click');
+    await deleteStarted;
+
+    fireEvent(document.getElementById('logout-button'), 'click');
+    await waitFor(
+      () => document.getElementById('login-screen').hidden === false
+        && document.getElementById('app-screen').hidden === true,
+      'logout completed during delete',
+    );
+
+    releaseDelete();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    assert.equal(document.getElementById('login-screen').hidden, false);
+    assert.equal(document.getElementById('app-screen').hidden, true);
+    assert.equal(document.getElementById('delete-dialog').open, false);
+    assert.equal(document.getElementById('notes-list').childNodes.length, 0);
+    assert.equal(document.getElementById('note-title').textContent, '');
+    assert.equal(document.getElementById('note-body').childNodes.length, 0);
+    assert.equal(document.getElementById('editor-textarea').value, '');
+    assert.equal(document.getElementById('global-error').hidden, true);
+    assert.equal(localStorage.getItem(CONFIG_STORAGE_KEY), null);
+    assert.equal(
+      mock.requests.some((request) => request.method === 'POST'
+        && request.pathname.endsWith('/actions/workflows/ingest.yml/dispatches')),
+      false,
+    );
+  });
+});
+
+test('app: successful delete clears hidden note and editor draft DOM fields', async () => {
+  const mock = createMockGithub({
+    onDispatch: (state) => {
+      const updated = sampleGraph();
+      updated.nodes = updated.nodes.filter((node) => node.id !== 'beta');
+      updated.edges = updated.edges.filter((edge) => edge.from !== 'beta' && edge.to !== 'beta');
+      updated.backlinks = {};
+      state.graph = updated;
+      state.graphSha = 'graph-sha-after-delete';
+      state.runs = [{
+        id: 101,
+        status: 'completed',
+        conclusion: 'success',
+        created_at: new Date().toISOString(),
+      }];
+    },
+  });
+
+  await withApp({ config: testConfig(), mock }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(
+      byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'beta'),
+      'click',
+    );
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Beta Home'
+        && document.getElementById('note-delete-button').disabled === false,
+      'beta opened',
+    );
+
+    // Leave an unsaved draft and conflict artifacts in hidden editor DOM
+    fireEvent(document.getElementById('note-edit-button'), 'click');
+    document.getElementById('editor-textarea').value = '# Beta Home\n\nНесохранённый приватный черновик.\n';
+    document.getElementById('conflict-local').textContent = 'local draft';
+    document.getElementById('conflict-remote').textContent = 'remote draft';
+    fireEvent(document.getElementById('editor-cancel-button'), 'click');
+    await waitFor(() => document.getElementById('detail-view').hidden === false, 'back to detail');
+    assert.match(document.getElementById('editor-textarea').value, /Несохранённый приватный черновик/);
+
+    fireEvent(document.getElementById('note-delete-button'), 'click');
+    fireEvent(document.getElementById('delete-confirm-button'), 'click');
+    await waitFor(
+      () => document.getElementById('list-view').hidden === false
+        && byClass(document, 'note-card-button').length === 2,
+      'delete completed',
+    );
+
+    assert.equal(document.getElementById('note-title').textContent, '');
+    assert.equal(document.getElementById('note-meta').childNodes.length, 0);
+    assert.equal(document.getElementById('note-body').childNodes.length, 0);
+    assert.equal(document.getElementById('note-outgoing-list').childNodes.length, 0);
+    assert.equal(document.getElementById('note-incoming-list').childNodes.length, 0);
+    assert.equal(document.getElementById('note-graph').childNodes.length, 0);
+    assert.equal(document.getElementById('editor-textarea').value, '');
+    assert.equal(document.getElementById('editor-path').textContent, '');
+    assert.equal(document.getElementById('editor-status').textContent, '');
+    assert.equal(document.getElementById('editor-status').hidden, true);
+    assert.equal(document.getElementById('conflict-panel').hidden, true);
+    assert.equal(document.getElementById('conflict-local').textContent, '');
+    assert.equal(document.getElementById('conflict-remote').textContent, '');
+    assert.equal(document.getElementById('note-delete-button').hidden, true);
+    assert.equal(document.getElementById('note-delete-button').disabled, true);
+  });
+});
+
+test('app: post-delete skips dispatch offline and shows soft fallback', async () => {
+  const mock = createMockGithub();
+  let releaseDelete;
+  const deleteStarted = new Promise((resolve) => {
+    mock.state.fail = ({ method, pathname }) => {
+      if (method === 'DELETE' && pathname.endsWith('/contents/notes/beta.md')) {
+        resolve();
+        return new Promise((done) => {
+          releaseDelete = () => {
+            mock.state.fail = null;
+            done(null);
+          };
+        });
+      }
+      return null;
+    };
+  });
+
+  await withApp({ config: testConfig(), mock }, async ({ document, window, navigator }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(
+      byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'beta'),
+      'click',
+    );
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Beta Home'
+        && document.getElementById('note-delete-button').disabled === false,
+      'beta opened',
+    );
+
+    fireEvent(document.getElementById('note-delete-button'), 'click');
+    fireEvent(document.getElementById('delete-confirm-button'), 'click');
+    await deleteStarted;
+
+    navigator.onLine = false;
+    fireWindowEvent(window, 'offline');
+    releaseDelete();
+
+    await waitFor(
+      () => document.getElementById('list-view').hidden === false
+        && document.getElementById('global-error').hidden === false
+        && document.getElementById('global-error').textContent.includes('удалена из main'),
+      'offline post-delete fallback shown',
+    );
+    const errorText = document.getElementById('global-error').textContent;
+    assert.match(errorText, /kb ingest/);
+    assert.match(errorText, /cron/);
+    assert.equal(mock.state.notes.has('notes/beta.md'), false);
+    assert.deepEqual(noteCardTitles(document), ['Alpha Tariffs', 'Gamma Ref']);
+    assert.equal(
+      mock.requests.some((request) => request.method === 'POST'
+        && request.pathname.endsWith('/actions/workflows/ingest.yml/dispatches')),
+      false,
+    );
+  });
+});
+
+test('app: post-delete skips parallel dispatch while manual runIngest is active', async () => {
+  const mock = createMockGithub();
+  mock.state.fail = ({ method, pathname, init, state }) => {
+    if (method === 'GET' && pathname.endsWith('/actions/workflows/ingest.yml/runs') && state.dispatched) {
+      return hangUntilAborted(init, state);
+    }
+    return null;
+  };
+
+  await withApp({ config: testConfig(), mock }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(document.getElementById('ingest-button'), 'click');
+    await waitFor(
+      () => mock.state.hungSignal && document.getElementById('ingest-button').disabled === true,
+      'manual ingest polling hung',
+    );
+
+    fireEvent(
+      byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'beta'),
+      'click',
+    );
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Beta Home'
+        && document.getElementById('note-delete-button').disabled === false,
+      'beta opened',
+    );
+
+    fireEvent(document.getElementById('note-delete-button'), 'click');
+    fireEvent(document.getElementById('delete-confirm-button'), 'click');
+    await waitFor(
+      () => document.getElementById('list-view').hidden === false
+        && document.getElementById('delete-dialog').open === false
+        && document.getElementById('global-error').hidden === false
+        && document.getElementById('global-error').textContent.includes('уже идёт'),
+      'parallel ingest prevented',
+    );
+
+    const errorText = document.getElementById('global-error').textContent;
+    assert.match(errorText, /удалена из main/);
+    assert.match(errorText, /graph\.json/);
+    assert.match(errorText, /kb ingest/);
+    assert.equal(mock.state.notes.has('notes/beta.md'), false);
+    assert.equal(document.getElementById('ingest-button').disabled, true);
+    assert.equal(
+      mock.requests.filter((request) => request.method === 'POST'
+        && request.pathname.endsWith('/actions/workflows/ingest.yml/dispatches')).length,
+      1,
+    );
+
+    fireEvent(document.getElementById('logout-button'), 'click');
+    await waitFor(
+      () => document.getElementById('login-screen').hidden === false
+        && mock.state.hungSignal.aborted === true
+        && document.getElementById('ingest-button').disabled === false,
+      'logout aborted manual ingest',
+    );
+  });
+});
+
+test('app: logout during runPostDeleteIngest polling aborts its AbortSignal', async () => {
+  const mock = createMockGithub();
+  mock.state.fail = ({ method, pathname, init, state }) => {
+    if (method === 'GET' && pathname.endsWith('/actions/workflows/ingest.yml/runs') && state.dispatched) {
+      return hangUntilAborted(init, state);
+    }
+    return null;
+  };
+
+  await withApp({ config: testConfig(), mock }, async ({ document, localStorage }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(
+      byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'beta'),
+      'click',
+    );
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Beta Home'
+        && document.getElementById('note-delete-button').disabled === false,
+      'beta opened',
+    );
+
+    fireEvent(document.getElementById('note-delete-button'), 'click');
+    fireEvent(document.getElementById('delete-confirm-button'), 'click');
+
+    await waitFor(
+      () => mock.state.hungSignal
+        && document.getElementById('delete-dialog').open === false
+        && document.getElementById('list-view').hidden === false
+        && document.getElementById('ingest-button').disabled === true,
+      'post-delete ingest polling hung with button disabled',
+    );
+
+    fireEvent(document.getElementById('logout-button'), 'click');
+    await waitFor(
+      () => document.getElementById('login-screen').hidden === false
+        && document.getElementById('app-screen').hidden === true
+        && mock.state.hungSignal.aborted === true
+        && document.getElementById('ingest-button').disabled === false,
+      'logout aborted post-delete ingest poll',
+    );
+    assert.equal(localStorage.getItem(CONFIG_STORAGE_KEY), null);
+    assert.equal(document.getElementById('global-error').hidden, true);
+  });
+});

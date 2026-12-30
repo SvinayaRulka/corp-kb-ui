@@ -507,6 +507,7 @@ export function parseMarkdownDocument(source) {
 
 function normalizeExistingIds(existingIds) {
   if (existingIds === undefined || existingIds === null) return null;
+  if (typeof existingIds === 'string') return null;
   if (typeof existingIds.has === 'function') return existingIds;
   if (Array.isArray(existingIds)) return new Set(existingIds);
   if (typeof existingIds[Symbol.iterator] === 'function') return new Set(existingIds);
