@@ -261,6 +261,7 @@ async function confirmDelete() {
   const sessionId = state.sessionId;
   const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
   const deleteToken = { sessionId, noteId: active.id, path: active.path };
+  state.graphMutationId = (state.graphMutationId || 0) + 1;
   state.deleteInFlight = deleteToken;
   const confirmButton = byId('delete-confirm-button');
   const cancelButton = byId('delete-cancel-button');

@@ -749,6 +749,168 @@ test('app: 304 graph response keeps the rendered note DOM unchanged', async () =
   });
 });
 
+test('app: identical sha and generated_at do not save or rerender graph', async () => {
+  const mock = createMockGithub();
+  const originalSaveGraph = KbStorage.prototype.saveGraph;
+  let saves = 0;
+  KbStorage.prototype.saveGraph = async function countedSaveGraph(...args) {
+    saves += 1;
+    return originalSaveGraph.apply(this, args);
+  };
+  try {
+    await withApp({ config: testConfig(), mock }, async ({ document, window }) => {
+      await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+      const card = byClass(document, 'note-card-button')[0];
+      assert.equal(saves, 1);
+      const originalNow = Date.now;
+      const initialTime = originalNow();
+      try {
+        Date.now = () => initialTime + 26000;
+        fireWindowEvent(window, 'focus');
+        await waitFor(() => mock.state.requests.filter((request) => request.pathname.endsWith('/contents/graph.json')).length === 2, 'unchanged graph checked');
+        assert.equal(saves, 1);
+        assert.equal(byClass(document, 'note-card-button')[0], card);
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+  } finally {
+    KbStorage.prototype.saveGraph = originalSaveGraph;
+  }
+});
+
+test('app: forced refresh waits for an automatic request then fetches fresh graph', async () => {
+  const mock = createMockGithub();
+  let holdNext = false;
+  let releaseHeld;
+  let heldStarted;
+  const started = new Promise((resolve) => { heldStarted = resolve; });
+  mock.state.fail = async ({ pathname, method }) => {
+    if (!holdNext || method !== 'GET' || !pathname.endsWith('/contents/graph.json')) return null;
+    holdNext = false;
+    heldStarted();
+    await new Promise((resolve) => { releaseHeld = resolve; });
+    return null;
+  };
+  await withApp({ config: testConfig(), mock }, async ({ document, window }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    const originalNow = Date.now;
+    const initialTime = originalNow();
+    try {
+      Date.now = () => initialTime + 26000;
+      holdNext = true;
+      fireWindowEvent(window, 'focus');
+      await started;
+      const updated = { ...sampleGraph(), generated_at: '2026-12-31T13:00:00Z' };
+      updated.nodes.push({ id: 'delta', title: 'Delta New', path: 'notes/delta.md', tags: [], entities: [] });
+      mock.state.graph = updated;
+      mock.state.graphSha = 'graph-sha-2';
+      fireEvent(document.getElementById('refresh-button'), 'click');
+      assert.equal(document.getElementById('refresh-button').disabled, true);
+      releaseHeld();
+      await waitFor(() => byClass(document, 'note-card-button').length === 4, 'forced request applied latest graph');
+      assert.equal(mock.state.requests.filter((request) => request.pathname.endsWith('/contents/graph.json')).length, 3);
+      assert.equal(document.getElementById('refresh-button').disabled, false);
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+});
+
+test('app: automatic graph update waits until capture dialog closes', async () => {
+  const mock = createMockGithub();
+  await withApp({ config: testConfig(), mock }, async ({ document, window }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(document.getElementById('new-note-button'), 'click');
+    assert.equal(document.getElementById('capture-dialog').open, true);
+    const updated = { ...sampleGraph(), generated_at: '2026-12-31T14:00:00Z' };
+    updated.nodes.push({ id: 'delta', title: 'Delta New', path: 'notes/delta.md', tags: [], entities: [] });
+    mock.state.graph = updated;
+    mock.state.graphSha = 'graph-sha-2';
+    const originalNow = Date.now;
+    const initialTime = originalNow();
+    try {
+      Date.now = () => initialTime + 26000;
+      fireWindowEvent(window, 'focus');
+      await waitFor(() => mock.state.requests.filter((request) => request.pathname.endsWith('/contents/graph.json')).length === 2, 'graph checked during dialog');
+      assert.equal(byClass(document, 'note-card-button').length, 3);
+      fireEvent(document.getElementById('capture-cancel-button'), 'click');
+      Date.now = () => initialTime + 52000;
+      fireWindowEvent(window, 'focus');
+      await waitFor(() => byClass(document, 'note-card-button').length === 4, 'deferred graph applied after dialog closed');
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+});
+
+test('app: automatic graph update leaves delete dialog and active graph intact', async () => {
+  const mock = createMockGithub();
+  await withApp({ config: testConfig(), mock }, async ({ document, window }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    fireEvent(byClass(document, 'note-card-button').find((button) => button.dataset.noteId === 'alpha'), 'click');
+    await waitFor(() => document.getElementById('note-delete-button').hidden === false, 'note opened');
+    fireEvent(document.getElementById('note-delete-button'), 'click');
+    assert.equal(document.getElementById('delete-dialog').open, true);
+    const updated = { ...sampleGraph(), generated_at: '2026-12-31T15:00:00Z' };
+    updated.nodes.push({ id: 'delta', title: 'Delta New', path: 'notes/delta.md', tags: [], entities: [] });
+    mock.state.graph = updated;
+    mock.state.graphSha = 'graph-sha-2';
+    const originalNow = Date.now;
+    const initialTime = originalNow();
+    try {
+      Date.now = () => initialTime + 26000;
+      fireWindowEvent(window, 'focus');
+      await waitFor(() => mock.state.requests.filter((request) => request.pathname.endsWith('/contents/graph.json')).length === 2, 'graph checked during delete dialog');
+      assert.equal(document.getElementById('delete-dialog').open, true);
+      assert.match(document.getElementById('graph-meta').textContent, /заметок: 3/);
+      fireEvent(document.getElementById('delete-cancel-button'), 'click');
+      Date.now = () => initialTime + 52000;
+      fireWindowEvent(window, 'focus');
+      await waitFor(() => document.getElementById('graph-meta').textContent.includes('заметок: 4'), 'graph applied after dialog closed');
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+});
+
+test('app: logout clears the visible online graph sync interval', async () => {
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const created = [];
+  const cleared = new Set();
+  globalThis.setInterval = (callback, delay) => {
+    const handle = { callback, delay };
+    created.push(handle);
+    return handle;
+  };
+  globalThis.clearInterval = (handle) => cleared.add(handle);
+  try {
+    await withApp({ config: testConfig() }, async ({ document, window, navigator }) => {
+      await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+      assert.ok(created.some((handle) => handle.delay === 60000));
+      document.visibilityState = 'hidden';
+      fireEvent(document, 'visibilitychange');
+      assert.equal(cleared.size, 1);
+      document.visibilityState = 'visible';
+      fireEvent(document, 'visibilitychange');
+      assert.equal(created.length, 2);
+      navigator.onLine = false;
+      fireWindowEvent(window, 'offline');
+      assert.equal(cleared.size, 2);
+      navigator.onLine = true;
+      fireWindowEvent(window, 'online');
+      assert.equal(created.length, 3);
+      fireEvent(document.getElementById('logout-button'), 'click');
+      await waitFor(() => document.getElementById('login-screen').hidden === false, 'logout completed');
+      assert.equal(cleared.size, 3);
+    });
+  } finally {
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+  }
+});
+
 test('app: runIngest polls workflow to completed and updates graph.json', async () => {
   const mock = createMockGithub({
     onDispatch: (state) => {

@@ -50,7 +50,16 @@ async function loadGraphFromNetwork(options = {}) {
   const config = state.config;
   if (!config || !currentOnline()) return false;
   const sessionId = state.sessionId;
-  if (graphRequest?.sessionId === sessionId) return graphRequest.promise;
+  const refreshButton = byId('refresh-button');
+  if (force && refreshButton) {
+    refreshButton.dataset.busy = '1';
+    refreshButton.disabled = true;
+  }
+  if (graphRequest?.sessionId === sessionId) {
+    if (!force) return graphRequest.promise;
+    await graphRequest.promise;
+    if (state.sessionId !== sessionId || !state.config || !currentOnline()) return false;
+  }
   if (lastAutomaticSessionId !== sessionId) {
     lastAutomaticSessionId = sessionId;
     lastAutomaticCheck = 0;
@@ -59,48 +68,54 @@ async function loadGraphFromNetwork(options = {}) {
   if (!force && now - lastAutomaticCheck < AUTO_SYNC_COOLDOWN_MS) return false;
   if (!force) lastAutomaticCheck = now;
   const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
-  const refreshButton = byId('refresh-button');
+  const graphMutationId = state.graphMutationId || 0;
   if (refreshButton && !silent) {
     refreshButton.dataset.busy = '1';
     refreshButton.disabled = true;
   }
   const request = (async () => {
-  try {
-    const result = await fetchGraph(config, { etag: state.graphEtag || undefined });
-    if (!isSameSession()) return false;
-    if (result.notModified) {
-      state.graphEtag = result.etag || state.graphEtag || '';
-      return false;
-    }
-    const { graph, sha, etag } = result;
-    state.graphEtag = etag || '';
-    if (sha === state.graphSha
-      && (graph?.generated_at ?? null) === (state.graph?.generated_at ?? null)) return false;
     try {
-      await runStorageWrite(sessionId, () => state.storage.saveGraph(graph, sha));
-    } catch {
-      // cache is optional; UI still gets fresh graph
+      const result = await fetchGraph(config, { etag: state.graphEtag || undefined });
+      if (!isSameSession()) return false;
+      if (result.notModified) {
+        if (graphMutationId === (state.graphMutationId || 0) && !state.deleteInFlight) {
+          state.graphEtag = result.etag || state.graphEtag || '';
+        }
+        return false;
+      }
+      const { graph, sha, etag } = result;
+      const activeWork = silent && (
+        !byId('editor-view')?.hidden
+        || Boolean(byId('capture-dialog')?.open)
+        || Boolean(byId('delete-dialog')?.open)
+        || Boolean(state.deleteInFlight)
+      );
+      if (activeWork || graphMutationId !== (state.graphMutationId || 0)) return false;
+      state.graphEtag = etag || '';
+      if (sha === state.graphSha
+        && (graph?.generated_at ?? null) === (state.graph?.generated_at ?? null)) return false;
+      try {
+        await runStorageWrite(sessionId, () => {
+          if (graphMutationId !== (state.graphMutationId || 0) || state.deleteInFlight) return null;
+          return state.storage.saveGraph(graph, sha);
+        });
+      } catch {
+        // cache is optional; UI still gets fresh graph
+      }
+      if (!isSameSession() || graphMutationId !== (state.graphMutationId || 0) || state.deleteInFlight) return false;
+      applyGraph(graph, sha);
+      renderAll();
+      return true;
+    } catch (error) {
+      if (!isSameSession()) return false;
+      if (showErrors) showError(error?.message || 'Не удалось обновить graph.json.');
+      return false;
+    } finally {
+      if (refreshButton && !silent && graphRequest?.promise === request) {
+        delete refreshButton.dataset.busy;
+        refreshButton.disabled = !currentOnline();
+      }
     }
-    if (!isSameSession()) return false;
-    applyGraph(graph, sha);
-    const activeWork = silent && (
-      !byId('editor-view')?.hidden
-      || Boolean(byId('capture-dialog')?.open)
-      || Boolean(byId('delete-dialog')?.open)
-      || Boolean(state.deleteInFlight)
-    );
-    if (!activeWork) renderAll();
-    return true;
-  } catch (error) {
-    if (!isSameSession()) return false;
-    if (showErrors) showError(error?.message || 'Не удалось обновить graph.json.');
-    return false;
-  } finally {
-    if (refreshButton && !silent) {
-      delete refreshButton.dataset.busy;
-      refreshButton.disabled = !currentOnline();
-    }
-  }
   })();
   graphRequest = { sessionId, promise: request };
   try {

@@ -36,6 +36,7 @@ const state = {
   graph: null,
   graphSha: '',
   graphEtag: '',
+  graphMutationId: 0,
   nodesById: new Map(),
   linkCounts: new Map(),
   filters: createDefaultFilters(),
@@ -247,6 +248,11 @@ function clearPrivateDom() {
   setText(byId('results-count'), 'Нет данных');
   setText(byId('graph-meta'), 'graph.json не загружен');
   const searchInput = byId('search-input');
+  const refreshButton = byId('refresh-button');
+  if (refreshButton) {
+    delete refreshButton.dataset.busy;
+    refreshButton.disabled = !currentOnline();
+  }
   if (searchInput) searchInput.value = '';
   const mobileSearch = byId('mobile-search-input');
   if (mobileSearch) mobileSearch.value = '';
