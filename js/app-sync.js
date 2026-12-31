@@ -55,10 +55,20 @@ async function loadGraphFromNetwork(options = {}) {
     refreshButton.dataset.busy = '1';
     refreshButton.disabled = true;
   }
-  if (graphRequest?.sessionId === sessionId) {
+  const clearForcedBusy = () => {
+    if (!force || !refreshButton || state.sessionId !== sessionId) return;
+    if (graphRequest?.sessionId === sessionId) return;
+    delete refreshButton.dataset.busy;
+    refreshButton.disabled = !currentOnline();
+  };
+  while (graphRequest?.sessionId === sessionId) {
     if (!force) return graphRequest.promise;
-    await graphRequest.promise;
-    if (state.sessionId !== sessionId || !state.config || !currentOnline()) return false;
+    const waitingFor = graphRequest.promise;
+    await waitingFor;
+    if (state.sessionId !== sessionId || !state.config || !currentOnline()) {
+      clearForcedBusy();
+      return false;
+    }
   }
   if (lastAutomaticSessionId !== sessionId) {
     lastAutomaticSessionId = sessionId;

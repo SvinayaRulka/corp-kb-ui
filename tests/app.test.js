@@ -817,6 +817,44 @@ test('app: forced refresh waits for an automatic request then fetches fresh grap
   });
 });
 
+test('app: forced refresh clears busy state if network goes offline while it waits', async () => {
+  const mock = createMockGithub();
+  let holdNext = false;
+  let releaseHeld;
+  let heldStarted;
+  const started = new Promise((resolve) => { heldStarted = resolve; });
+  mock.state.fail = async ({ pathname, method }) => {
+    if (!holdNext || method !== 'GET' || !pathname.endsWith('/contents/graph.json')) return null;
+    holdNext = false;
+    heldStarted();
+    await new Promise((resolve) => { releaseHeld = resolve; });
+    return null;
+  };
+  await withApp({ config: testConfig(), mock }, async ({ document, window, navigator }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    const originalNow = Date.now;
+    const initialTime = originalNow();
+    try {
+      Date.now = () => initialTime + 26000;
+      holdNext = true;
+      fireWindowEvent(window, 'focus');
+      await started;
+      fireEvent(document.getElementById('refresh-button'), 'click');
+      assert.equal(document.getElementById('refresh-button').dataset.busy, '1');
+      navigator.onLine = false;
+      fireWindowEvent(window, 'offline');
+      releaseHeld();
+      await waitFor(() => document.getElementById('refresh-button').dataset.busy === undefined, 'forced request busy state cleared');
+      assert.equal(document.getElementById('refresh-button').disabled, true);
+      navigator.onLine = true;
+      fireWindowEvent(window, 'online');
+      assert.equal(document.getElementById('refresh-button').disabled, false);
+    } finally {
+      Date.now = originalNow;
+    }
+  });
+});
+
 test('app: automatic graph update waits until capture dialog closes', async () => {
   const mock = createMockGithub();
   await withApp({ config: testConfig(), mock }, async ({ document, window }) => {
