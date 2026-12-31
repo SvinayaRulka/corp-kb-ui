@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.github.com; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
   <meta name="description" content="corp-kb — приватный PWA-интерфейс личной базы знаний поверх GitHub (пустая оболочка + PAT).">
-  <meta name="theme-color" content="#0f172a">
+  <meta name="theme-color" content="#0A0A0A">
   <title>corp-kb</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml">
@@ -21,7 +21,8 @@
   <section id="login-screen" class="screen login-screen" aria-labelledby="login-heading">
     <header class="screen-header">
       <div class="brand-block">
-        <h1 id="login-heading">corp-kb</h1>
+        <span class="brand-sq" aria-hidden="true"></span>
+        <h1 id="login-heading" class="brand-name">corp-kb</h1>
         <span class="brand-subtitle">пустая оболочка + PAT</span>
       </div>
       <button type="button" class="theme-toggle-button" aria-label="Переключить тему">Тема: авто</button>
@@ -30,7 +31,7 @@
       Публичная оболочка не содержит заметок. Введите Fine-grained PAT от приватного репозитория
       <code>SvinayaRulka/corp-kb</code> — он сохранится только в локальном хранилище этого устройства.
     </p>
-    <form id="login-form" class="card form-card" autocomplete="off" novalidate>
+    <form id="login-form" class="swiss-panel form-card" autocomplete="off" novalidate>
       <div class="field">
         <label class="field-label" for="login-token">Fine-grained PAT</label>
         <input id="login-token" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Вставьте сюда токен доступа" required>
@@ -55,45 +56,156 @@
           <li><strong>Contents: Read and write</strong> — чтение graph.json/заметок, запись в inbox/ и правка заметок;</li>
           <li><strong>Actions: Read and write</strong> — запуск и отслеживание workflow <code>ingest.yml</code>.</li>
         </ul>
-        <p>Других прав выдавать не нужно. Сбросить токен и локальные данные можно кнопкой «Выйти / Сбросить PAT».</p>
+        <p>Других прав выдавать не нужно. Сбросить токен и локальные данные можно кнопкой «Выйти».</p>
       </div>
       <p id="login-error" class="form-error" role="alert" hidden></p>
       <button type="submit" id="login-submit-button" class="button-primary">Войти и загрузить graph.json</button>
     </form>
   </section>
 
-  <div id="app-screen" class="screen app-screen" hidden>
-    <header class="app-header">
-      <div class="header-top">
-        <div class="brand-block">
-          <h1>corp-kb</h1>
-          <span id="network-status" class="status-badge is-online" role="status">Онлайн</span>
-        </div>
-        <button type="button" class="theme-toggle-button" aria-label="Переключить тему">Тема: авто</button>
-      </div>
-      <div class="header-meta">
-        <span id="graph-meta">graph.json не загружен</span>
-        <span id="ingest-status" class="ingest-status" role="status" hidden></span>
-      </div>
-      <nav class="toolbar" aria-label="Действия">
-        <button type="button" id="refresh-button">Обновить</button>
-        <button type="button" id="ingest-button">Разобрать</button>
-        <button type="button" id="new-note-button">+ Заметка</button>
-        <button type="button" id="outbox-sync-button" title="Отправить офлайн-очередь">
-          <span>Очередь: </span><span id="outbox-count">0</span>
-        </button>
-        <button type="button" id="logout-button">Выйти / Сбросить PAT</button>
-      </nav>
-    </header>
+  <div id="app-screen" class="app-shell" hidden>
+    <div id="sidebar-scrim" class="sidebar-scrim" hidden></div>
 
-    <main class="app-main">
-      <section id="list-view" class="view" aria-label="Заметки">
-        <div id="search-panel" class="card search-panel">
-          <div class="field">
-            <label class="field-label" for="search-input">Поиск</label>
-            <input id="search-input" type="search" placeholder="Например: тарифы связь" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <aside id="sidebar" class="sidebar" aria-label="Навигация">
+      <div class="sidebar-head">
+        <div class="brand-block">
+          <span class="brand-sq" aria-hidden="true"></span>
+          <h1 class="brand-name">corp-kb</h1>
+        </div>
+        <button type="button" id="sidebar-close-button" class="icon-button sidebar-close-button" aria-label="Закрыть навигацию">✕</button>
+      </div>
+
+      <div class="sidebar-search">
+        <label class="sr-only" for="search-input">Поиск по базе знаний</label>
+        <div class="search-box">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
+          <input id="search-input" type="search" placeholder="Поиск…" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button type="button" id="search-clear-button" class="search-clear-button" aria-label="Очистить поиск" hidden>✕</button>
+        </div>
+      </div>
+
+      <div class="sidebar-cta">
+        <button type="button" id="new-note-button" class="button-primary sidebar-new-button">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>Новая заметка</span>
+        </button>
+      </div>
+
+      <hr class="sidebar-rule">
+
+      <nav id="sidebar-nav" class="sidebar-nav" aria-label="Разделы базы знаний">
+        <button type="button" id="nav-all" class="nav-item is-active" data-nav-view="all">
+          <span class="nav-item-label">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 12h6m-6 4h6m2 5H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5.586a1 1 0 0 1 .707.293l5.414 5.414a1 1 0 0 1 .293.707V19a2 2 0 0 1-2 2z"/></svg>
+            <span>Все заметки</span>
+          </span>
+          <span id="nav-count-all" class="nav-count">0</span>
+        </button>
+
+        <button type="button" id="nav-pending" class="nav-item" data-nav-view="pending">
+          <span class="nav-item-label">
+            <span id="nav-pending-dot" class="signal-dot" hidden></span>
+            <svg id="nav-pending-icon" class="ic" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            <span>Входящие · AI</span>
+          </span>
+          <span id="nav-count-pending" class="nav-count">0</span>
+        </button>
+
+        <button type="button" id="nav-graph" class="nav-item" data-nav-view="graph">
+          <span class="nav-item-label">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.4"/><circle cx="18" cy="7" r="2.4"/><circle cx="12" cy="18" r="2.4"/><line x1="8.2" y1="7.2" x2="15.6" y2="7"/><line x1="7.3" y1="8.2" x2="10.8" y2="15.8"/><line x1="16.7" y1="9.2" x2="13.2" y2="15.8"/></svg>
+            <span>Граф связей</span>
+          </span>
+          <span id="nav-count-graph" class="nav-count">0</span>
+        </button>
+
+        <button type="button" id="tree-topics-toggle" class="tree-head is-open" aria-expanded="true" data-tree-toggle="topics">
+          <span class="tree-head-label">
+            <svg class="tree-chevron" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>
+            <span>Темы</span>
+          </span>
+          <span id="tree-topics-count" class="nav-count">0</span>
+        </button>
+        <div id="sidebar-topics-list" class="tree-list is-open"></div>
+
+        <button type="button" id="tree-tags-toggle" class="tree-head" aria-expanded="false" data-tree-toggle="tags">
+          <span class="tree-head-label">
+            <svg class="tree-chevron" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>
+            <span>Теги</span>
+          </span>
+          <span id="tree-tags-count" class="nav-count">0</span>
+        </button>
+        <div id="sidebar-tags-list" class="tree-list" hidden></div>
+      </nav>
+
+      <footer class="sidebar-footer">
+        <div class="sidebar-status-row">
+          <span id="network-status" class="status-badge is-online" role="status">Онлайн</span>
+          <span id="graph-meta" class="graph-meta">graph.json не загружен</span>
+        </div>
+        <span id="ingest-status" class="ingest-status" role="status" hidden></span>
+        <div class="sidebar-footer-actions">
+          <button type="button" id="ingest-button" class="footer-btn" title="Запустить разбор AI (ingest.yml)">Разбор AI</button>
+          <button type="button" id="refresh-button" class="footer-btn" title="Обновить graph.json">Обновить</button>
+          <button type="button" id="outbox-sync-button" class="footer-btn outbox-btn" title="Отправить офлайн-очередь">
+            <span>Очередь: </span><span id="outbox-count">0</span>
+          </button>
+        </div>
+        <div class="sidebar-footer-utility">
+          <button type="button" class="theme-toggle-button" aria-label="Переключить тему">Тема: авто</button>
+          <button type="button" id="logout-button" class="footer-btn logout-btn" title="Выйти / Сбросить PAT">Выйти</button>
+        </div>
+      </footer>
+    </aside>
+
+    <main class="workspace">
+      <div class="mobile-topbar">
+        <button type="button" id="mobile-menu-button" class="icon-button" aria-label="Открыть навигацию" aria-controls="sidebar" aria-expanded="false">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+        </button>
+        <div class="search-box mobile-search-box">
+          <label class="sr-only" for="mobile-search-input">Поиск по базе и тегам</label>
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
+          <input id="mobile-search-input" type="search" placeholder="Поиск по базе и #тегам…" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button type="button" id="mobile-search-clear" class="search-clear-button" aria-label="Очистить поиск" hidden>✕</button>
+        </div>
+        <button type="button" id="mobile-graph-button" class="icon-button" aria-label="Граф связей" title="Граф связей">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.4"/><circle cx="18" cy="7" r="2.4"/><circle cx="12" cy="18" r="2.4"/><line x1="8.2" y1="7.2" x2="15.6" y2="7"/><line x1="7.3" y1="8.2" x2="10.8" y2="15.8"/><line x1="16.7" y1="9.2" x2="13.2" y2="15.8"/></svg>
+        </button>
+      </div>
+
+      <section id="list-view" class="view list-view" aria-label="Заметки">
+        <div id="search-panel" class="ws-header">
+          <div class="ws-bar">
+            <div class="ws-title-group">
+              <span id="workspace-kicker" class="ws-kicker">Все заметки</span>
+              <span id="results-count" class="results-count">Нет данных</span>
+              <button type="button" id="clear-filters-button" class="ws-clear-button" hidden>Сбросить</button>
+            </div>
+            <div class="ws-tools">
+              <button type="button" id="filters-toggle-button" class="ws-tool-btn" aria-expanded="false" aria-controls="secondary-filters">Фильтры</button>
+              <label class="sr-only" for="sort-select">Сортировка</label>
+              <select id="sort-select" class="swiss-select" aria-label="Сортировка">
+                <option value="relevance">По релевантности</option>
+                <option value="date">Новые</option>
+                <option value="date_asc">Старые</option>
+                <option value="links">По связям</option>
+                <option value="title">А–Я</option>
+              </select>
+              <div id="view-switcher" class="view-switcher" role="group" aria-label="Режим отображения">
+                <button type="button" id="view-mode-list" class="view-sw-btn is-active" data-view-mode="list" aria-pressed="true" title="Плотный список">
+                  <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+                </button>
+                <button type="button" id="view-mode-cards" class="view-sw-btn" data-view-mode="cards" aria-pressed="false" title="Карточки">
+                  <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="4" width="6" height="6"/><rect x="4" y="14" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/></svg>
+                </button>
+                <button type="button" id="view-mode-graph" class="view-sw-btn" data-view-mode="graph" aria-pressed="false" title="Граф связей">
+                  <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.4"/><circle cx="18" cy="7" r="2.4"/><circle cx="12" cy="18" r="2.4"/><line x1="8.2" y1="7.2" x2="15.6" y2="7"/><line x1="7.3" y1="8.2" x2="10.8" y2="15.8"/><line x1="16.7" y1="9.2" x2="13.2" y2="15.8"/></svg>
+                </button>
+              </div>
+            </div>
           </div>
-          <div class="filters-grid">
+          <div id="secondary-filters" class="secondary-filters" hidden>
             <div class="field">
               <label class="field-label" for="filter-topic">Тема</label>
               <select id="filter-topic"></select>
@@ -114,76 +226,127 @@
               <label class="field-label" for="filter-status">Статус</label>
               <select id="filter-status"></select>
             </div>
-            <div class="field">
-              <label class="field-label" for="sort-select">Сортировка</label>
-              <select id="sort-select">
-                <option value="relevance">По релевантности</option>
-                <option value="date">По дате (новые)</option>
-                <option value="date_asc">По дате (старые)</option>
-              </select>
-            </div>
-          </div>
-          <div class="search-footer">
-            <span id="results-count" class="results-count">Нет данных</span>
-            <button type="button" id="clear-filters-button">Сбросить фильтры</button>
           </div>
         </div>
-        <ul id="notes-list" class="notes-list"></ul>
+
+        <div id="quick-capture-strip" class="quick-strip">
+          <form id="quick-capture-form" class="quick-row" autocomplete="off" novalidate>
+            <label class="sr-only" for="quick-capture-input">Быстрая заметка в inbox/</label>
+            <input id="quick-capture-input" type="text" class="quick-input" placeholder="Быстрая мысль → сразу в inbox/ (Enter для сохранения)…" autocomplete="off">
+            <button type="submit" id="quick-capture-submit" class="quick-submit">В inbox/</button>
+          </form>
+        </div>
+
+        <div id="workspace-body" class="ws-body">
+          <div id="notes-index-header" class="idx-head" aria-hidden="true">
+            <span>Заметка</span>
+            <span>Тема</span>
+            <span class="idx-col-right">Связи</span>
+            <span class="idx-col-right">Дата</span>
+          </div>
+          <ul id="notes-list" class="notes-list is-index"></ul>
+          <div id="global-graph-view" class="global-graph-view" hidden>
+            <div id="global-graph-hud" class="global-graph-hud">0 узлов · 0 связей</div>
+            <div id="global-graph-stage" class="global-graph-stage"></div>
+            <div id="global-graph-card" class="global-graph-card" hidden>
+              <div class="global-graph-card-info">
+                <strong id="global-graph-card-title"></strong>
+                <span id="global-graph-card-meta"></span>
+              </div>
+              <button type="button" id="global-graph-open-button" class="button-primary global-graph-open-btn">Открыть</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="mobile-dock" class="mobile-dock">
+          <button type="button" id="mobile-capture-trigger" class="mobile-capture-trigger">Быстрая заметка в inbox/…</button>
+          <button type="button" id="mobile-capture-plus" class="mobile-capture-plus" aria-label="Новая заметка" title="Новая заметка">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+        </div>
       </section>
 
-      <section id="detail-view" class="view card note-detail" hidden aria-label="Заметка">
-        <div class="detail-actions">
-          <button type="button" id="note-back-button">← К списку</button>
-          <button type="button" id="note-edit-button" hidden>Редактировать</button>
-          <button type="button" id="note-delete-button" class="button-danger" hidden>Удалить</button>
+      <section id="detail-view" class="view detail-view" hidden aria-label="Заметка">
+        <div class="detail-topbar">
+          <div class="detail-nav-group">
+            <button type="button" id="note-back-button" class="detail-back-btn">← К списку</button>
+            <button type="button" id="note-history-back-button" class="detail-history-btn" hidden>← Предыдущая</button>
+          </div>
+          <div class="detail-actions">
+            <div id="detail-mobile-tabs" class="detail-tabs" role="tablist" aria-label="Раздел заметки">
+              <button type="button" id="detail-tab-doc" class="detail-tab-btn is-active" data-detail-tab="doc" role="tab" aria-selected="true">Текст</button>
+              <button type="button" id="detail-tab-relations" class="detail-tab-btn" data-detail-tab="relations" role="tab" aria-selected="false">Связи (0)</button>
+            </div>
+            <button type="button" id="note-show-in-graph-button" class="detail-action-btn" title="Показать в общем графе">В граф</button>
+            <button type="button" id="note-edit-button" class="detail-action-btn" hidden>Редактировать</button>
+            <button type="button" id="note-delete-button" class="button-danger detail-action-btn" hidden>Удалить</button>
+          </div>
         </div>
-        <h2 id="note-title" class="note-title"></h2>
-        <dl id="note-meta" class="note-meta"></dl>
-        <article id="note-body" class="markdown-body"></article>
-        <section class="relations-section" aria-labelledby="outgoing-heading">
-          <h3 id="outgoing-heading">Исходящие связи</h3>
-          <ul id="note-outgoing-list" class="relation-list"></ul>
-        </section>
-        <section class="relations-section" aria-labelledby="incoming-heading">
-          <h3 id="incoming-heading">Входящие (backlinks)</h3>
-          <ul id="note-incoming-list" class="relation-list"></ul>
-        </section>
-        <section class="relations-section" aria-labelledby="graph-heading">
-          <h3 id="graph-heading">Мини-граф</h3>
-          <div id="note-graph" class="note-graph"></div>
-        </section>
+        <div class="detail-split">
+          <div id="detail-doc-pane" class="detail-doc">
+            <div id="note-kicker" class="detail-kicker"></div>
+            <h2 id="note-title" class="note-title"></h2>
+            <dl id="note-meta" class="note-meta"></dl>
+            <article id="note-body" class="markdown-body"></article>
+          </div>
+          <aside id="detail-inspector" class="detail-inspector" aria-label="Связи заметки">
+            <section class="inspector-section" aria-labelledby="graph-heading">
+              <div class="inspector-heading">
+                <h3 id="graph-heading">Локальный граф</h3>
+                <span id="note-graph-count" class="inspector-count">0</span>
+              </div>
+              <div id="note-graph" class="note-graph"></div>
+            </section>
+            <section class="inspector-section" aria-labelledby="outgoing-heading">
+              <div class="inspector-heading">
+                <h3 id="outgoing-heading">Исходящие</h3>
+                <span id="note-outgoing-count" class="inspector-count">0</span>
+              </div>
+              <ul id="note-outgoing-list" class="relation-list"></ul>
+            </section>
+            <section class="inspector-section" aria-labelledby="incoming-heading">
+              <div class="inspector-heading">
+                <h3 id="incoming-heading">Бэклинки</h3>
+                <span id="note-incoming-count" class="inspector-count">0</span>
+              </div>
+              <ul id="note-incoming-list" class="relation-list"></ul>
+            </section>
+          </aside>
+        </div>
       </section>
 
-      <section id="editor-view" class="view card editor-view" hidden aria-label="Редактор заметки">
-        <div class="detail-actions">
-          <button type="button" id="editor-cancel-button">Отмена</button>
-          <button type="button" id="editor-save-button">Сохранить</button>
+      <section id="editor-view" class="view editor-view" hidden aria-label="Редактор заметки">
+        <div class="detail-topbar">
+          <button type="button" id="editor-cancel-button" class="detail-back-btn">Отмена</button>
+          <button type="button" id="editor-save-button" class="button-primary detail-save-btn">Сохранить</button>
         </div>
-        <p class="editor-path">Файл: <code id="editor-path"></code></p>
-        <div class="field">
-          <label class="field-label" for="editor-textarea">Markdown заметки</label>
-          <textarea id="editor-textarea" class="editor-textarea" rows="18" spellcheck="false"></textarea>
+        <div class="editor-body">
+          <p class="editor-path">Файл: <code id="editor-path"></code></p>
+          <div class="field">
+            <label class="field-label" for="editor-textarea">Markdown заметки</label>
+            <textarea id="editor-textarea" class="editor-textarea" rows="18" spellcheck="false"></textarea>
+          </div>
+          <p id="editor-status" class="form-status" role="status" hidden></p>
+          <section id="conflict-panel" class="conflict-panel" hidden aria-labelledby="conflict-heading">
+            <h3 id="conflict-heading">Конфликт версий (409)</h3>
+            <p>Файл уже изменён в GitHub main. Сравните версии: можно скопировать свою, сохранить поверх новой версии с её sha или отменить локальные правки.</p>
+            <div class="conflict-grid">
+              <div class="conflict-column">
+                <h4>Твоя версия</h4>
+                <pre id="conflict-local" class="conflict-code"></pre>
+              </div>
+              <div class="conflict-column">
+                <h4>Версия в GitHub main</h4>
+                <pre id="conflict-remote" class="conflict-code"></pre>
+              </div>
+            </div>
+            <div class="conflict-actions">
+              <button type="button" id="conflict-copy-button">Скопировать мою версию</button>
+              <button type="button" id="conflict-overwrite-button" class="button-primary">Сохранить поверх новой версии</button>
+              <button type="button" id="conflict-discard-button">Отменить локальные правки</button>
+            </div>
+          </section>
         </div>
-        <p id="editor-status" class="form-status" role="status" hidden></p>
-        <section id="conflict-panel" class="conflict-panel" hidden aria-labelledby="conflict-heading">
-          <h3 id="conflict-heading">Конфликт версий (409)</h3>
-          <p>Файл уже изменён в GitHub main. Сравните версии: можно скопировать свою, сохранить поверх новой версии с её sha или отменить локальные правки.</p>
-          <div class="conflict-grid">
-            <div class="conflict-column">
-              <h4>Твоя версия</h4>
-              <pre id="conflict-local" class="conflict-code"></pre>
-            </div>
-            <div class="conflict-column">
-              <h4>Версия в GitHub main</h4>
-              <pre id="conflict-remote" class="conflict-code"></pre>
-            </div>
-          </div>
-          <div class="conflict-actions">
-            <button type="button" id="conflict-copy-button">Скопировать мою версию</button>
-            <button type="button" id="conflict-overwrite-button">Сохранить поверх новой версии</button>
-            <button type="button" id="conflict-discard-button">Отменить локальные правки</button>
-          </div>
-        </section>
       </section>
     </main>
   </div>
@@ -193,10 +356,12 @@
 
   <dialog id="capture-dialog" class="capture-dialog" aria-labelledby="capture-heading">
     <form id="capture-form" class="capture-form" novalidate>
-      <h2 id="capture-heading">Быстрый захват в inbox/</h2>
+      <div class="dialog-header">
+        <h2 id="capture-heading">Новая заметка · inbox/</h2>
+      </div>
       <div class="field">
         <label class="field-label" for="capture-text">Фрагмент</label>
-        <textarea id="capture-text" rows="5" placeholder="Текст, ссылка или мысль как есть" required></textarea>
+        <textarea id="capture-text" rows="5" placeholder="Запишите мысль, цитату или ссылку. Папки, теги и связи подберёт ingest.yml…" required></textarea>
       </div>
       <div class="field">
         <label class="field-label" for="capture-url">URL (необязательно)</label>
@@ -235,7 +400,9 @@
 
   <dialog id="delete-dialog" class="delete-dialog" aria-labelledby="delete-heading">
     <div class="delete-form">
-      <h2 id="delete-heading">Удалить заметку?</h2>
+      <div class="dialog-header">
+        <h2 id="delete-heading">Удалить заметку?</h2>
+      </div>
       <p>Заметка будет удалена из репозитория <code>SvinayaRulka/corp-kb</code> в ветке main. Это действие нельзя отменить.</p>
       <p id="delete-note-info" class="delete-note-info"></p>
       <p id="delete-backlinks-summary" class="delete-backlinks-summary"></p>

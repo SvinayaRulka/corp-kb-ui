@@ -1,16 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="corp-kb">
-  <rect width="512" height="512" rx="112" fill="#0f172a"/>
-  <g fill="none" stroke="#334155" stroke-width="14" stroke-linecap="round">
-    <line x1="256" y1="256" x2="164" y2="164"/>
-    <line x1="256" y1="256" x2="356" y2="176"/>
-    <line x1="256" y1="256" x2="170" y2="356"/>
-    <line x1="256" y1="256" x2="350" y2="352"/>
+  <rect width="512" height="512" fill="#0A0A0A"/>
+  <rect x="40" y="40" width="432" height="432" rx="8" fill="none" stroke="#242424" stroke-width="6"/>
+  <g fill="none" stroke="#F5F5F5" stroke-width="12" stroke-linecap="square">
+    <line x1="160" y1="168" x2="256" y2="256"/>
+    <line x1="356" y1="168" x2="256" y2="256"/>
+    <line x1="168" y1="352" x2="256" y2="256"/>
+    <line x1="352" y1="352" x2="256" y2="256"/>
+    <line x1="160" y1="168" x2="356" y2="168" stroke="#525252" stroke-width="6"/>
+    <line x1="168" y1="352" x2="352" y2="352" stroke="#525252" stroke-width="6"/>
   </g>
-  <circle cx="164" cy="164" r="34" fill="#93c5fd"/>
-  <circle cx="356" cy="176" r="34" fill="#93c5fd"/>
-  <circle cx="170" cy="356" r="34" fill="#93c5fd"/>
-  <circle cx="350" cy="352" r="34" fill="#93c5fd"/>
-  <circle cx="256" cy="256" r="58" fill="#60a5fa"/>
-  <rect x="200" y="238" width="112" height="12" rx="6" fill="#0f172a"/>
-  <rect x="200" y="262" width="76" height="12" rx="6" fill="#0f172a"/>
+  <circle cx="160" cy="168" r="28" fill="#0A0A0A" stroke="#F5F5F5" stroke-width="12"/>
+  <circle cx="356" cy="168" r="28" fill="#0A0A0A" stroke="#C93018" stroke-width="12"/>
+  <circle cx="168" cy="352" r="28" fill="#0A0A0A" stroke="#F5F5F5" stroke-width="12"/>
+  <circle cx="352" cy="352" r="28" fill="#0A0A0A" stroke="#F5F5F5" stroke-width="12"/>
+  <circle cx="256" cy="256" r="48" fill="#F5F5F5"/>
+  <rect x="226" y="242" width="60" height="10" rx="2" fill="#0A0A0A"/>
+  <rect x="226" y="262" width="40" height="10" rx="2" fill="#0A0A0A"/>
 </svg>

@@ -5,6 +5,7 @@ import {
   KB_STATUSES,
   KB_TOPICS,
   collectFacets,
+  countNodeLinks,
   scoreNote,
   searchNotes,
   tokenizeQuery,
@@ -144,4 +145,29 @@ test('search: collectFacets counts and deduplicates per node', () => {
     kinds: [],
     statuses: [],
   });
+});
+
+test('search: countNodeLinks and sorting by links and title', () => {
+  const linkedGraph = {
+    ...graph,
+    edges: [
+      { from: 'tarify-svyaz', to: 'dividends-2026', type: 'related' },
+      { from: 'tarify-svyaz', to: 'domashniy-server', type: 'manual' },
+      { from: 'domashniy-server', to: 'tarify-svyaz', type: 'related' },
+    ],
+    backlinks: {
+      'tarify-svyaz': ['server-summary'],
+    },
+  };
+  const counts = countNodeLinks(linkedGraph);
+  assert.equal(counts.get('tarify-svyaz'), 3);
+  assert.equal(counts.get('domashniy-server'), 1);
+  assert.equal(counts.get('dividends-2026'), 1);
+  assert.equal(counts.get('server-summary'), 1);
+
+  const byLinks = searchNotes(linkedGraph, { sort: 'links' }).map((n) => n.id);
+  assert.equal(byLinks[0], 'tarify-svyaz');
+
+  const byTitle = searchNotes(linkedGraph, { sort: 'title' }).map((n) => n.id);
+  assert.deepEqual(byTitle, ['domashniy-server', 'server-summary', 'tarify-svyaz', 'dividends-2026']);
 });

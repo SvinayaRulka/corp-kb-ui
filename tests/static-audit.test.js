@@ -68,7 +68,7 @@ test('static: required files and no node_modules/notes/secrets files', () => {
   assert.equal(exists('inbox'), false);
 
   const markdownFiles = walkFiles(ROOT).filter((file) => file.endsWith('.md')).sort();
-  assert.deepEqual(markdownFiles, ['AGENTS.md', 'CLAUDE.md', 'README.md']);
+  assert.deepEqual(markdownFiles, ['AGENTS.md', 'CLAUDE.md', 'DESIGN.md', 'README.md']);
 });
 
 test('static: index.html CSP is exact and has no inline scripts/styles/handlers', () => {
