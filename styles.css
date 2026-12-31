@@ -1511,7 +1511,8 @@ textarea {
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--ink-muted);
-  margin-bottom: 8px;
+  max-width: var(--measure-max);
+  margin: 0 auto 8px;
 }
 
 .detail-kicker-signal {
@@ -1523,12 +1524,12 @@ textarea {
   font-weight: 600;
   line-height: 1.22;
   letter-spacing: -0.025em;
-  margin-bottom: 14px;
   max-width: var(--measure-max);
+  margin: 0 auto 14px;
 }
 
 .note-meta {
-  margin: 0 0 20px;
+  margin: 0 auto 20px;
   padding: 10px 0;
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
@@ -1577,12 +1578,13 @@ textarea {
   color: var(--ink-secondary);
 }
 
-/* Markdown Prose (56ch-64ch measure) */
+/* Markdown Prose (aligned to reading measure) */
 .markdown-body {
   font-size: 15px;
   line-height: 1.65;
   color: var(--ink);
-  max-width: 62ch;
+  max-width: var(--measure-max);
+  margin-inline: auto;
 }
 
 .markdown-body h1,
@@ -1821,6 +1823,7 @@ textarea {
   gap: 12px;
   max-width: 960px;
   width: 100%;
+  margin-inline: auto;
 }
 
 .editor-path {
