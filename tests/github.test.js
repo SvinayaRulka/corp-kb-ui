@@ -251,6 +251,30 @@ test('github: fetchGraph parses JSON and validates nodes', async () => {
   );
 });
 
+test('github: conditional graph requests forward ETag and accept 304 without parsing', async () => {
+  const graph = { nodes: [], generated_at: 'same' };
+  const mock = createFetchMock((call) => call.headers['If-None-Match']
+    ? makeResponse(304, undefined, { etag: '"graph-v1"' })
+    : makeResponse(200, {
+      sha: 'graph-sha', path: 'graph.json', content: encodeBase64(JSON.stringify(graph)), encoding: 'base64',
+    }, { etag: '"graph-v1"' }));
+  const first = await fetchGraph(baseConfig(), { fetchImpl: mock.fetchImpl });
+  assert.deepEqual(first, { graph, sha: 'graph-sha', etag: '"graph-v1"' });
+  const unchanged = await fetchGraph(baseConfig(), { fetchImpl: mock.fetchImpl, etag: first.etag });
+  assert.deepEqual(unchanged, { notModified: true, etag: '"graph-v1"' });
+  assert.equal(mock.calls[1].headers['If-None-Match'], '"graph-v1"');
+});
+
+test('github: file ETag is absent from Git Blob fallback request', async () => {
+  const mock = createFetchMock((call) => call.url.includes('/contents/')
+    ? makeResponse(200, { sha: 'blob-sha', path: 'notes/big.md', size: 1000, content: '', encoding: 'none' }, { etag: '"file-v1"' })
+    : makeResponse(200, { content: encodeBase64('large'), encoding: 'base64' }));
+  const result = await fetchFile(baseConfig(), 'notes/big.md', { fetchImpl: mock.fetchImpl, etag: '"old"' });
+  assert.equal(result.etag, '"file-v1"');
+  assert.equal(mock.calls[0].headers['If-None-Match'], '"old"');
+  assert.equal(mock.calls[1].headers['If-None-Match'], undefined);
+});
+
 test('github: validateInboxFilename enforces safe basename', () => {
   assert.equal(validateInboxFilename('2026-12-30-120000-privet.md'), '2026-12-30-120000-privet.md');
   assert.equal(validateInboxFilename('inbox/2026-12-30-120000-privet.md'), '2026-12-30-120000-privet.md');

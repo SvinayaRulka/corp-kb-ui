@@ -226,7 +226,7 @@ async function runPostDeleteIngest(sessionId) {
     });
     if (!isCurrent()) return;
     if (result.conclusion === 'success') {
-      await loadGraphFromNetwork({ showErrors: false });
+      await loadGraphFromNetwork({ showErrors: false, force: true });
       if (!isCurrent()) return;
       showToast('Заметка удалена, graph.json обновлён.', state);
     } else {

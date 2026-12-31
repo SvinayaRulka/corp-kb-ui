@@ -214,6 +214,7 @@ async function githubRequest(config, method, path, options = {}) {
     headers: buildHeaders(cfg, hasBody),
     cache: 'no-store',
   };
+  if (options.etag) init.headers['If-None-Match'] = String(options.etag);
   if (hasBody) init.body = JSON.stringify(options.body);
   if (options.signal) init.signal = options.signal;
 
@@ -231,6 +232,9 @@ async function githubRequest(config, method, path, options = {}) {
     });
   }
 
+  if (response.status === 304) {
+    return { status: 304, data: null, headers: response.headers, notModified: true, etag: getHeader(response.headers, 'etag') || options.etag || null };
+  }
   if (response.ok) {
     if (response.status === 204) {
       return { status: 204, data: null, headers: response.headers };
@@ -258,7 +262,9 @@ export async function fetchFile(config, path, options = {}) {
   const cleanPath = String(path || '').replace(/^\/+/, '').trim();
   if (!cleanPath) throw new Error('Не указан путь файла');
   const contentsPath = `/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${encodePath(cleanPath)}?ref=${encodeURIComponent(cfg.branch)}`;
-  const { data: meta } = await githubRequest(cfg, 'GET', contentsPath, options);
+  const result = await githubRequest(cfg, 'GET', contentsPath, options);
+  if (result.notModified) return { notModified: true, etag: result.etag };
+  const meta = result.data;
   if (!meta || typeof meta !== 'object') {
     throw new GitHubApiError('Пустой ответ GitHub Contents API.', { code: 'invalid_response' });
   }
@@ -278,16 +284,17 @@ export async function fetchFile(config, path, options = {}) {
       path: pathFromApi,
       size: meta.size ?? null,
       viaBlob: false,
+      etag: getHeader(result.headers, 'etag'),
     };
   }
 
   const isEmptyFile = meta.content === '' && meta.size === 0 && meta.encoding !== 'none';
   if (isEmptyFile) {
-    return { content: '', sha, path: pathFromApi, size: 0, viaBlob: false };
+    return { content: '', sha, path: pathFromApi, size: 0, viaBlob: false, etag: getHeader(result.headers, 'etag') };
   }
 
   const blobPath = `/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/git/blobs/${encodeURIComponent(sha)}`;
-  const { data: blob } = await githubRequest(cfg, 'GET', blobPath, options);
+  const { data: blob } = await githubRequest(cfg, 'GET', blobPath, { ...options, etag: undefined });
   if (!blob || typeof blob.content !== 'string') {
     throw new GitHubApiError('GitHub Blobs API не вернул содержимое файла.', { code: 'invalid_response' });
   }
@@ -300,11 +307,13 @@ export async function fetchFile(config, path, options = {}) {
     path: pathFromApi,
     size: blob.size ?? meta.size ?? null,
     viaBlob: true,
+    etag: getHeader(result.headers, 'etag'),
   };
 }
 
 export async function fetchGraph(config, options = {}) {
   const file = await fetchFile(config, 'graph.json', options);
+  if (file.notModified) return file;
   let graph;
   try {
     graph = JSON.parse(file.content);
@@ -321,7 +330,7 @@ export async function fetchGraph(config, options = {}) {
       code: 'invalid_graph',
     });
   }
-  return { graph, sha: file.sha };
+  return { graph, sha: file.sha, etag: file.etag };
 }
 
 export function validateInboxFilename(filename) {
