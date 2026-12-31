@@ -379,8 +379,9 @@ export function buildGlobalGraph(graph, visibleNodes = null) {
 export function layoutGlobalGraph(model, options = {}) {
   const width = Number(options.width) > 0 ? Number(options.width) : 720;
   const height = Number(options.height) > 0 ? Number(options.height) : 460;
-  const padX = Math.min(72, width * 0.1);
-  const padY = Math.min(48, height * 0.12);
+  const padX = Math.min(76, width * 0.11);
+  const padTop = Math.min(52, height * 0.11);
+  const padBottom = Math.min(height * 0.3, Math.max(58, height * 0.15));
   const nodes = Array.isArray(model?.nodes) ? model.nodes : [];
   const edges = Array.isArray(model?.edges) ? model.edges : [];
 
@@ -414,7 +415,7 @@ export function layoutGlobalGraph(model, options = {}) {
 
   const coordById = new Map(coords.map((item) => [item.id, item]));
   const n = coords.length;
-  const area = (width - padX * 2) * (height - padY * 2);
+  const area = Math.max((width - padX * 2) * (height - padTop - padBottom), 1);
   const k = Math.sqrt(area / Math.max(n, 1));
   const iterations = n <= 120 ? 40 : 14;
   const usePairwiseRepulsion = n <= 120;
@@ -488,15 +489,15 @@ export function layoutGlobalGraph(model, options = {}) {
     if (point.y < minY) minY = point.y;
     if (point.y > maxY) maxY = point.y;
   }
-  const spanX = Math.max(maxX - minX, 1);
-  const spanY = Math.max(maxY - minY, 1);
+  const rawSpanX = maxX - minX;
+  const rawSpanY = maxY - minY;
   const usableW = Math.max(width - padX * 2, 1);
-  const usableH = Math.max(height - padY * 2, 1);
+  const usableH = Math.max(height - padTop - padBottom, 1);
 
   const positionedNodes = nodes.map((node, index) => {
     const point = coords[index];
-    const nx = padX + ((point.x - minX) / spanX) * usableW;
-    const ny = padY + ((point.y - minY) / spanY) * usableH;
+    const nx = rawSpanX < 1e-6 ? padX + usableW / 2 : padX + ((point.x - minX) / rawSpanX) * usableW;
+    const ny = rawSpanY < 1e-6 ? padTop + usableH / 2 : padTop + ((point.y - minY) / rawSpanY) * usableH;
     return {
       ...node,
       x: round2(nx),

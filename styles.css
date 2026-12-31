@@ -474,7 +474,8 @@ textarea {
   gap: 8px;
 }
 
-.sidebar-close-button {
+#sidebar-close-button,
+.icon-button.sidebar-close-button {
   display: none;
 }
 
@@ -1302,10 +1303,10 @@ textarea {
 }
 
 .global-graph-stage {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
   width: 100%;
-  height: 100%;
+  padding-bottom: 8px;
 }
 
 .global-graph-svg {
@@ -1384,11 +1385,8 @@ textarea {
 }
 
 .global-graph-card {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 12px;
-  z-index: 3;
+  flex: 0 0 auto;
+  margin: 0 12px 12px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
@@ -1993,7 +1991,8 @@ dialog::backdrop {
     transform: translateX(0);
   }
 
-  .sidebar-close-button {
+  #sidebar-close-button,
+  .icon-button.sidebar-close-button {
     display: grid;
     min-width: 44px;
     min-height: 44px;

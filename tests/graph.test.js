@@ -324,8 +324,10 @@ test('graph: layoutGlobalGraph is deterministic and keeps nodes inside bounds', 
   assert.equal(first.nodes.length, 6);
   assert.equal(first.edges.length, 5);
   for (const node of first.nodes) {
-    assert.ok(Number.isFinite(node.x) && node.x >= 0 && node.x <= 720);
-    assert.ok(Number.isFinite(node.y) && node.y >= 0 && node.y <= 460);
+    const radius = 5.5 + Math.min(Number(node.degree) || 0, 5) * 1.5;
+    const labelBottom = node.y + radius + 13 + 8;
+    assert.ok(Number.isFinite(node.x) && node.x >= 48 && node.x <= 720 - 48);
+    assert.ok(Number.isFinite(node.y) && node.y >= 32 && labelBottom <= 460 - 20);
   }
 
   const empty = layoutGlobalGraph({ nodes: [], edges: [] }, { width: 720, height: 460 });

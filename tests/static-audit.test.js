@@ -249,6 +249,10 @@ test('static: styles support dark/light themes, safe-area and touch targets', ()
   assert.ok(css.includes('safe-area-inset-bottom'));
   assert.ok(css.includes('[hidden]'));
   assert.ok(css.includes('min-height: 44px'));
+  assert.match(css, /\.icon-button\.sidebar-close-button\s*\{[^}]*display:\s*none/);
+  const graphCardBlock = /\.global-graph-card\s*\{([^}]*)\}/.exec(css);
+  assert.ok(graphCardBlock, 'missing .global-graph-card rule');
+  assert.ok(!/position:\s*absolute/.test(graphCardBlock[1]), '.global-graph-card must stay in flex flow');
 });
 
 test('static: production JS has no unsafe HTML APIs and only allowed URL origins', () => {
