@@ -226,7 +226,7 @@ async function runPostDeleteIngest(sessionId) {
     });
     if (!isCurrent()) return;
     if (result.conclusion === 'success') {
-      await loadGraphFromNetwork({ showErrors: false });
+      await loadGraphFromNetwork({ showErrors: false, force: true });
       if (!isCurrent()) return;
       showToast('Заметка удалена, graph.json обновлён.', state);
     } else {
@@ -261,6 +261,7 @@ async function confirmDelete() {
   const sessionId = state.sessionId;
   const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
   const deleteToken = { sessionId, noteId: active.id, path: active.path };
+  state.graphMutationId = (state.graphMutationId || 0) + 1;
   state.deleteInFlight = deleteToken;
   const confirmButton = byId('delete-confirm-button');
   const cancelButton = byId('delete-cancel-button');

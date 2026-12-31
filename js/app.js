@@ -27,6 +27,7 @@ import { createDeleteController } from './app-delete.js';
 import { createEditorController } from './app-editor.js';
 
 const pendingStorageWrites = new Set();
+let graphSyncTimer = null;
 
 const state = {
   storage: null,
@@ -34,6 +35,8 @@ const state = {
   config: null,
   graph: null,
   graphSha: '',
+  graphEtag: '',
+  graphMutationId: 0,
   nodesById: new Map(),
   linkCounts: new Map(),
   filters: createDefaultFilters(),
@@ -141,10 +144,12 @@ function renderAll() {
 }
 
 async function enterApp(config, preloaded = null) {
+  stopGraphSync();
   state.sessionId += 1;
   const sessionId = state.sessionId;
   const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
   state.config = config;
+  state.graphEtag = preloaded?.etag || '';
   show(byId('login-screen'), false);
   show(byId('app-screen'), true);
   showError('');
@@ -179,10 +184,45 @@ async function enterApp(config, preloaded = null) {
   }
 
   if (!isSameSession()) return;
+  reconcileGraphSync();
   await refreshOutboxBadge(sessionId);
   if (!isSameSession()) return;
   if (currentOnline() && state.outboxCount > 0) {
     await flushOutbox({ silent: true });
+  }
+}
+
+function stopGraphSync() {
+  if (graphSyncTimer !== null) clearInterval(graphSyncTimer);
+  graphSyncTimer = null;
+}
+
+function reconcileGraphSync() {
+  stopGraphSync();
+  if (!state.config || !currentOnline() || document.visibilityState === 'hidden') return;
+  const sessionId = state.sessionId;
+  graphSyncTimer = setInterval(() => {
+    if (state.sessionId !== sessionId || !state.config) {
+      stopGraphSync();
+      return;
+    }
+    if (currentOnline() && document.visibilityState !== 'hidden') {
+      loadGraphFromNetwork({ silent: true, force: false });
+    }
+  }, 60000);
+  if (typeof graphSyncTimer?.unref === 'function') graphSyncTimer.unref();
+}
+
+function handleVisibilityChange() {
+  reconcileGraphSync();
+  if (document.visibilityState === 'visible' && state.config && currentOnline()) {
+    loadGraphFromNetwork({ silent: true, force: false });
+  }
+}
+
+function handleFocus() {
+  if (state.config && currentOnline() && document.visibilityState !== 'hidden') {
+    loadGraphFromNetwork({ silent: true, force: false });
   }
 }
 
@@ -208,6 +248,11 @@ function clearPrivateDom() {
   setText(byId('results-count'), 'Нет данных');
   setText(byId('graph-meta'), 'graph.json не загружен');
   const searchInput = byId('search-input');
+  const refreshButton = byId('refresh-button');
+  if (refreshButton) {
+    delete refreshButton.dataset.busy;
+    refreshButton.disabled = !currentOnline();
+  }
   if (searchInput) searchInput.value = '';
   const mobileSearch = byId('mobile-search-input');
   if (mobileSearch) mobileSearch.value = '';
@@ -274,7 +319,7 @@ async function handleLogin(event) {
   const submit = byId('login-submit-button');
   if (submit) submit.disabled = true;
   try {
-    const { graph, sha } = await fetchGraph(candidate);
+    const { graph, sha, etag } = await fetchGraph(candidate);
     state.storage.saveConfig(candidate);
     try {
       await state.storage.saveGraph(graph, sha);
@@ -282,7 +327,7 @@ async function handleLogin(event) {
       // cache is optional
     }
     if (byId('login-token')) byId('login-token').value = '';
-    await enterApp(candidate, { graph, sha });
+    await enterApp(candidate, { graph, sha, etag });
     showToast('Вход выполнен.', state);
   } catch (error) {
     setLoginError(error?.message || 'Не удалось проверить PAT.');
@@ -295,9 +340,11 @@ async function handleLogout() {
   const confirmed = window.confirm('Сбросить PAT и удалить все локальные данные (кеш заметок и офлайн-очередь) на этом устройстве?');
   if (!confirmed) return;
   state.sessionId += 1;
+  stopGraphSync();
   state.config = null;
   state.graph = null;
   state.graphSha = '';
+  state.graphEtag = '';
   state.nodesById = new Map();
   state.linkCounts = new Map();
   state.activeNote = null;
@@ -332,11 +379,13 @@ async function handleLogout() {
 function handleOnline() {
   updateNetworkStatus();
   if (!state.config) return;
-  loadGraphFromNetwork({ showErrors: false });
+  reconcileGraphSync();
+  loadGraphFromNetwork({ silent: true, force: false });
   flushOutbox({ silent: true });
 }
 
 function handleOffline() {
+  reconcileGraphSync();
   updateNetworkStatus();
   showToast('Нет сети — работаем с офлайн-кешем.', state);
 }
@@ -424,7 +473,7 @@ function bindEvents() {
   byId('login-form')?.addEventListener('submit', handleLogin);
   byId('refresh-button')?.addEventListener('click', () => {
     closeSidebar();
-    loadGraphFromNetwork({ showErrors: true });
+    loadGraphFromNetwork({ showErrors: true, force: true });
   });
   byId('ingest-button')?.addEventListener('click', () => {
     closeSidebar();
@@ -594,6 +643,8 @@ function bindEvents() {
 
   window.addEventListener('online', handleOnline);
   window.addEventListener('offline', handleOffline);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('focus', handleFocus);
 }
 
 export async function init() {

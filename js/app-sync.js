@@ -1,9 +1,13 @@
 import { GitHubApiError, createInboxFile, fetchGraph, listIngestRuns, pollIngestRun, triggerIngestWorkflow } from './github.js';
 import { byId, currentOnline, show, setText, showError, showToast } from './app-ui.js';
 export const INGEST_TIMEOUT_MS = 120000;
+export const AUTO_SYNC_COOLDOWN_MS = 25000;
 
 export function createSyncController(context) {
   const { state, runStorageWrite, applyGraph, renderAll } = context;
+  let graphRequest = null;
+  let lastAutomaticCheck = 0;
+  let lastAutomaticSessionId = null;
 
 function createIngestSignal(baseSignal) {
   if (typeof AbortSignal !== 'undefined'
@@ -40,37 +44,94 @@ function createIngestSignal(baseSignal) {
 }
 
 async function loadGraphFromNetwork(options = {}) {
-  const showErrors = options.showErrors !== false;
+  const silent = Boolean(options.silent);
+  const force = Boolean(options.force);
+  const showErrors = options.showErrors !== false && !silent;
   const config = state.config;
   if (!config || !currentOnline()) return false;
   const sessionId = state.sessionId;
-  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
   const refreshButton = byId('refresh-button');
-  if (refreshButton) {
+  if (force && refreshButton) {
     refreshButton.dataset.busy = '1';
     refreshButton.disabled = true;
   }
-  try {
-    const { graph, sha } = await fetchGraph(config);
-    if (!isSameSession()) return false;
+  const clearForcedBusy = () => {
+    if (!force || !refreshButton || state.sessionId !== sessionId) return;
+    if (graphRequest?.sessionId === sessionId) return;
+    delete refreshButton.dataset.busy;
+    refreshButton.disabled = !currentOnline();
+  };
+  while (graphRequest?.sessionId === sessionId) {
+    if (!force) return graphRequest.promise;
+    const waitingFor = graphRequest.promise;
+    await waitingFor;
+    if (state.sessionId !== sessionId || !state.config || !currentOnline()) {
+      clearForcedBusy();
+      return false;
+    }
+  }
+  if (lastAutomaticSessionId !== sessionId) {
+    lastAutomaticSessionId = sessionId;
+    lastAutomaticCheck = 0;
+  }
+  const now = Date.now();
+  if (!force && now - lastAutomaticCheck < AUTO_SYNC_COOLDOWN_MS) return false;
+  if (!force) lastAutomaticCheck = now;
+  const isSameSession = () => state.sessionId === sessionId && Boolean(state.config);
+  const graphMutationId = state.graphMutationId || 0;
+  if (refreshButton && !silent) {
+    refreshButton.dataset.busy = '1';
+    refreshButton.disabled = true;
+  }
+  const request = (async () => {
     try {
-      await runStorageWrite(sessionId, () => state.storage.saveGraph(graph, sha));
-    } catch {
-      // cache is optional; UI still gets fresh graph
+      const result = await fetchGraph(config, { etag: state.graphEtag || undefined });
+      if (!isSameSession()) return false;
+      if (result.notModified) {
+        if (graphMutationId === (state.graphMutationId || 0) && !state.deleteInFlight) {
+          state.graphEtag = result.etag || state.graphEtag || '';
+        }
+        return false;
+      }
+      const { graph, sha, etag } = result;
+      const activeWork = silent && (
+        !byId('editor-view')?.hidden
+        || Boolean(byId('capture-dialog')?.open)
+        || Boolean(byId('delete-dialog')?.open)
+        || Boolean(state.deleteInFlight)
+      );
+      if (activeWork || graphMutationId !== (state.graphMutationId || 0)) return false;
+      state.graphEtag = etag || '';
+      if (sha === state.graphSha
+        && (graph?.generated_at ?? null) === (state.graph?.generated_at ?? null)) return false;
+      try {
+        await runStorageWrite(sessionId, () => {
+          if (graphMutationId !== (state.graphMutationId || 0) || state.deleteInFlight) return null;
+          return state.storage.saveGraph(graph, sha);
+        });
+      } catch {
+        // cache is optional; UI still gets fresh graph
+      }
+      if (!isSameSession() || graphMutationId !== (state.graphMutationId || 0) || state.deleteInFlight) return false;
+      applyGraph(graph, sha);
+      renderAll();
+      return true;
+    } catch (error) {
+      if (!isSameSession()) return false;
+      if (showErrors) showError(error?.message || 'Не удалось обновить graph.json.');
+      return false;
+    } finally {
+      if (refreshButton && !silent && graphRequest?.promise === request) {
+        delete refreshButton.dataset.busy;
+        refreshButton.disabled = !currentOnline();
+      }
     }
-    if (!isSameSession()) return false;
-    applyGraph(graph, sha);
-    renderAll();
-    return true;
-  } catch (error) {
-    if (!isSameSession()) return false;
-    if (showErrors) showError(error?.message || 'Не удалось обновить graph.json.');
-    return false;
+  })();
+  graphRequest = { sessionId, promise: request };
+  try {
+    return await request;
   } finally {
-    if (refreshButton) {
-      delete refreshButton.dataset.busy;
-      refreshButton.disabled = !currentOnline();
-    }
+    if (graphRequest?.promise === request) graphRequest = null;
   }
 }
 
@@ -186,7 +247,7 @@ async function runIngest() {
     });
     if (!isCurrent()) return;
     if (result.conclusion === 'success') {
-      await loadGraphFromNetwork({ showErrors: true });
+      await loadGraphFromNetwork({ showErrors: true, force: true });
       if (!isCurrent()) return;
       setText(statusBox, 'Разбор завершён успешно.');
       showToast('Разбор завершён, graph.json обновлён.', state);
