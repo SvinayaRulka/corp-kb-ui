@@ -1,9 +1,32 @@
 import { sanitizeUrl } from './markdown.js';
+
 const THEME_KEY = 'corp_kb_theme_v1';
-const TOPIC_LABELS = Object.freeze({ stocks:'Акции и стоки', career:'Карьера', 'ai-it':'AI и IT', home:'Дом', finance:'Финансы', ideas:'Идеи', life:'Жизнь', unsorted:'Без темы' });
-const KIND_LABELS = Object.freeze({ quote:'Цитата', link:'Ссылка', idea:'Идея', howto:'Инструкция', ref:'Справочник' });
-const STATUS_LABELS = Object.freeze({ processed:'Разобрано', pending_ai:'Ждёт AI' });
-const RELATION_TYPE_LABELS = Object.freeze({ related:'related', manual:'ручная связь', backlink:'backlink' });
+const TOPIC_LABELS = Object.freeze({
+  stocks: 'Акции и стоки',
+  career: 'Карьера',
+  'ai-it': 'AI и IT',
+  home: 'Дом',
+  finance: 'Финансы',
+  ideas: 'Идеи',
+  life: 'Жизнь',
+  unsorted: 'Без темы',
+});
+const KIND_LABELS = Object.freeze({
+  quote: 'Цитата',
+  link: 'Ссылка',
+  idea: 'Идея',
+  howto: 'Инструкция',
+  ref: 'Справочник',
+});
+const STATUS_LABELS = Object.freeze({
+  processed: 'Разобрано',
+  pending_ai: 'Ждёт AI',
+});
+const RELATION_TYPE_LABELS = Object.freeze({
+  related: 'related',
+  manual: 'ручная связь',
+  backlink: 'backlink',
+});
 
 function createDefaultFilters() {
   return {
@@ -15,6 +38,18 @@ function createDefaultFilters() {
     status: '',
     sort: 'relevance',
   };
+}
+
+function hasActiveFilters(filters) {
+  if (!filters) return false;
+  return Boolean(
+    String(filters.query || '').trim()
+    || filters.topic
+    || filters.tag
+    || filters.entity
+    || filters.kind
+    || filters.status,
+  );
 }
 
 function byId(id) {
@@ -70,6 +105,24 @@ function el(tag, attrs = {}, children = []) {
   }
   appendChildren(node, children);
   return node;
+}
+
+function pad2(num) {
+  return String(num).padStart(2, '0');
+}
+
+function formatShortDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return `${pad2(date.getDate())}.${pad2(date.getMonth() + 1)}`;
+}
+
+function formatIsoDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
 }
 
 function formatDate(value) {
@@ -143,6 +196,10 @@ function applyTheme(state) {
   } else {
     root.dataset.theme = state.theme;
   }
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', state.theme === 'light' ? '#FFFFFF' : '#0A0A0A');
+  }
   const labels = {
     auto: 'Тема: авто',
     light: 'Тема: светлая',
@@ -198,6 +255,40 @@ function showView(name) {
   show(byId('editor-view'), name === 'editor');
 }
 
+function openSidebar() {
+  const sidebar = byId('sidebar');
+  const scrim = byId('sidebar-scrim');
+  const menuBtn = byId('mobile-menu-button');
+  if (sidebar) sidebar.classList.add('is-open');
+  show(scrim, true);
+  if (menuBtn) menuBtn.setAttribute('aria-expanded', 'true');
+}
+
+function closeSidebar() {
+  const sidebar = byId('sidebar');
+  const scrim = byId('sidebar-scrim');
+  const menuBtn = byId('mobile-menu-button');
+  if (sidebar) sidebar.classList.remove('is-open');
+  show(scrim, false);
+  if (menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
+}
+
+function setDetailMobileTab(tab) {
+  const isRelations = tab === 'relations';
+  const detailView = byId('detail-view');
+  if (detailView) detailView.classList.toggle('is-relations-tab', isRelations);
+  const docBtn = byId('detail-tab-doc');
+  const relBtn = byId('detail-tab-relations');
+  if (docBtn) {
+    docBtn.classList.toggle('is-active', !isRelations);
+    docBtn.setAttribute('aria-selected', String(!isRelations));
+  }
+  if (relBtn) {
+    relBtn.classList.toggle('is-active', isRelations);
+    relBtn.setAttribute('aria-selected', String(isRelations));
+  }
+}
+
 function resetFilterSelects() {
   for (const id of ['filter-topic', 'filter-tag', 'filter-entity', 'filter-kind', 'filter-status']) {
     const select = byId(id);
@@ -219,7 +310,6 @@ function hideNoteDeleteButton() {
   button.hidden = true;
   button.disabled = true;
 }
-
 
 function externalLink(url) {
   const safeUrl = sanitizeUrl(url);
@@ -245,4 +335,40 @@ function addMetaItem(container, label, value) {
   container.appendChild(item);
 }
 
-export { THEME_KEY, TOPIC_LABELS, KIND_LABELS, STATUS_LABELS, RELATION_TYPE_LABELS, createDefaultFilters, byId, show, clear, setText, appendChildren, el, externalLink, addMetaItem, formatDate, formatDateTime, showError, showToast, setLoginError, setEditorStatus, setCaptureError, applyTheme, initTheme, toggleTheme, currentOnline, registerServiceWorker, showView, resetFilterSelects, hideNoteDeleteButton };
+export {
+  THEME_KEY,
+  TOPIC_LABELS,
+  KIND_LABELS,
+  STATUS_LABELS,
+  RELATION_TYPE_LABELS,
+  createDefaultFilters,
+  hasActiveFilters,
+  byId,
+  show,
+  clear,
+  setText,
+  appendChildren,
+  el,
+  externalLink,
+  addMetaItem,
+  formatShortDate,
+  formatIsoDate,
+  formatDate,
+  formatDateTime,
+  showError,
+  showToast,
+  setLoginError,
+  setEditorStatus,
+  setCaptureError,
+  applyTheme,
+  initTheme,
+  toggleTheme,
+  currentOnline,
+  registerServiceWorker,
+  showView,
+  openSidebar,
+  closeSidebar,
+  setDetailMobileTab,
+  resetFilterSelects,
+  hideNoteDeleteButton,
+};

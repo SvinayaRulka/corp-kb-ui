@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SVG_NAMESPACE,
+  buildGlobalGraph,
   buildGraphSvgModel,
   buildNeighborGraph,
+  layoutGlobalGraph,
   layoutNeighborGraph,
+  renderGlobalGraphSvg,
   renderNeighborGraphSvg,
 } from '../js/graph.js';
 
@@ -293,4 +296,80 @@ test('graph: untrusted titles/ids stay attribute values and text', () => {
   assert.ok(neighbor);
   assert.equal(neighbor.getAttribute('onload'), null);
   assert.ok(neighbor.textContent.includes('" onload="alert(1)'));
+});
+
+test('graph: buildGlobalGraph deduplicates undirected edges, counts degrees and respects visibleNodes', () => {
+  const model = buildGlobalGraph(fixture);
+  assert.equal(model.nodes.length, 6);
+  const byId = new Map(model.nodes.map((node) => [node.id, node]));
+  const center = byId.get('c');
+  assert.ok(center);
+  assert.equal(center.outgoingCount, 3); // b, e, m (missing ignored)
+  assert.equal(center.incomingCount, 3); // a, d, e
+  assert.equal(center.degree, 5); // a, b, d, e, m
+  assert.deepEqual(center.neighbors, ['a', 'b', 'd', 'e', 'm']);
+  assert.equal(model.edges.length, 5);
+
+  const subset = buildGlobalGraph(fixture, fixture.nodes.filter((n) => n.id === 'c' || n.id === 'b'));
+  assert.deepEqual(subset.nodes.map((n) => n.id).sort(), ['b', 'c']);
+  assert.equal(subset.edges.length, 1);
+  assert.deepEqual(subset.edges[0], { from: 'b', to: 'c' });
+});
+
+test('graph: layoutGlobalGraph is deterministic and keeps nodes inside bounds', () => {
+  const model = buildGlobalGraph(fixture);
+  const first = layoutGlobalGraph(model, { width: 720, height: 460 });
+  const second = layoutGlobalGraph(buildGlobalGraph(fixture), { width: 720, height: 460 });
+  assert.deepEqual(first, second);
+  assert.equal(first.nodes.length, 6);
+  assert.equal(first.edges.length, 5);
+  for (const node of first.nodes) {
+    const radius = 5.5 + Math.min(Number(node.degree) || 0, 5) * 1.5;
+    const labelBottom = node.y + radius + 13 + 8;
+    assert.ok(Number.isFinite(node.x) && node.x >= 48 && node.x <= 720 - 48);
+    assert.ok(Number.isFinite(node.y) && node.y >= 32 && labelBottom <= 460 - 20);
+  }
+
+  const empty = layoutGlobalGraph({ nodes: [], edges: [] }, { width: 720, height: 460 });
+  assert.deepEqual(empty.nodes, []);
+  assert.deepEqual(empty.edges, []);
+
+  const single = layoutGlobalGraph({ nodes: [{ id: 'only', title: 'Only' }], edges: [] }, { width: 720, height: 460 });
+  assert.equal(single.nodes[0].x, 360);
+  assert.equal(single.nodes[0].y, 230);
+});
+
+test('graph: renderGlobalGraphSvg highlights selected node, dims unrelated and marks pending_ai', () => {
+  const doc = createFakeDocument();
+  const layout = layoutGlobalGraph(buildGlobalGraph(fixture), { width: 720, height: 460 });
+  const svg = renderGlobalGraphSvg(layout, { document: doc, selectedId: 'b' });
+
+  assert.equal(svg.tagName, 'svg');
+  assert.equal(svg.namespaceURI, SVG_NAMESPACE);
+  assert.equal(svg.getAttribute('class'), 'global-graph-svg');
+  assert.equal(svg.getAttribute('role'), 'group');
+
+  const groups = allElements(svg, 'g');
+  assert.equal(groups.length, 6);
+  const nodeB = groups.find((g) => g.getAttribute('data-graph-node-id') === 'b');
+  const nodeC = groups.find((g) => g.getAttribute('data-graph-node-id') === 'c');
+  const nodeD = groups.find((g) => g.getAttribute('data-graph-node-id') === 'd');
+  assert.ok(nodeB.getAttribute('class').includes('is-selected'));
+  assert.equal(nodeB.getAttribute('aria-pressed'), 'true');
+  assert.equal(nodeB.getAttribute('aria-label'), 'Узел графа: Исходящая related');
+  assert.equal(nodeC.getAttribute('aria-pressed'), 'false');
+  assert.ok(nodeB.getAttribute('class').includes('is-pending'));
+  assert.ok(!nodeC.getAttribute('class').includes('is-dimmed'));
+  assert.ok(nodeD.getAttribute('class').includes('is-dimmed'));
+
+  const lines = allElements(svg, 'line');
+  const hiLines = lines.filter((l) => l.getAttribute('class').includes('is-highlighted'));
+  const dimLines = lines.filter((l) => l.getAttribute('class').includes('is-dimmed'));
+  assert.equal(hiLines.length, 1);
+  assert.equal(dimLines.length, 4);
+
+  const emptySvg = renderGlobalGraphSvg({ width: 720, height: 460, nodes: [], edges: [] }, { document: doc });
+  const emptyTexts = allElements(emptySvg, 'text');
+  assert.equal(emptyTexts.length, 1);
+  assert.equal(emptyTexts[0].textContent, 'Нет заметок для графа');
 });

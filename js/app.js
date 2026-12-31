@@ -1,6 +1,26 @@
 import { fetchGraph } from './github.js';
 import { KbStorage } from './storage.js';
-import { createDefaultFilters, byId, show, clear, setText, showError, showToast, setLoginError, setEditorStatus, applyTheme, initTheme, toggleTheme, currentOnline, registerServiceWorker, showView, resetFilterSelects } from './app-ui.js';
+import {
+  createDefaultFilters,
+  byId,
+  show,
+  clear,
+  setText,
+  showError,
+  showToast,
+  setLoginError,
+  setEditorStatus,
+  applyTheme,
+  initTheme,
+  toggleTheme,
+  currentOnline,
+  registerServiceWorker,
+  showView,
+  openSidebar,
+  closeSidebar,
+  setDetailMobileTab,
+  resetFilterSelects,
+} from './app-ui.js';
 import { createSyncController } from './app-sync.js';
 import { createNotesController } from './app-notes.js';
 import { createDeleteController } from './app-delete.js';
@@ -15,8 +35,17 @@ const state = {
   graph: null,
   graphSha: '',
   nodesById: new Map(),
+  linkCounts: new Map(),
   filters: createDefaultFilters(),
+  viewMode: 'list',
+  lastListViewMode: 'list',
+  sidebarTopicsOpen: true,
+  sidebarTagsOpen: false,
+  secondaryFiltersOpen: false,
+  graphSelectedId: null,
   activeNote: null,
+  noteHistory: [],
+  detailTab: 'doc',
   editor: null,
   conflict: null,
   outboxCount: 0,
@@ -37,7 +66,6 @@ async function runStorageWrite(sessionId, writeFn) {
   }
 }
 
-
 const context = {
   state,
   runStorageWrite,
@@ -54,10 +82,34 @@ const notes = createNotesController(context);
 const sync = createSyncController(context);
 const deletion = createDeleteController(context);
 const editor = createEditorController(context);
-const { updateGraphMeta, applyGraph, syncFilterControls, renderNotesList, renderActiveNote, openNote, clearFilters, clearActiveNoteDom } = notes;
+const {
+  updateGraphMeta,
+  applyGraph,
+  syncFilterControls,
+  renderNotesList,
+  setViewMode,
+  selectGraphNode,
+  renderActiveNote,
+  openNote,
+  navigateBackInHistory,
+  showActiveNoteInGraph,
+  clearFilters,
+  clearActiveNoteDom,
+} = notes;
 const { loadGraphFromNetwork, refreshOutboxBadge, flushOutbox, runIngest } = sync;
 const { clearDeleteDialogFields, closeDeleteDialog, openDeleteDialog, confirmDelete } = deletion;
-const { openEditor, saveEditor, overwriteWithConflict, discardLocalEdits, copyLocalConflict, openCaptureDialog, closeCaptureDialog, resetCaptureForm, submitCapture } = editor;
+const {
+  openEditor,
+  saveEditor,
+  overwriteWithConflict,
+  discardLocalEdits,
+  copyLocalConflict,
+  openCaptureDialog,
+  closeCaptureDialog,
+  resetCaptureForm,
+  submitCapture,
+  submitQuickCapture,
+} = editor;
 
 function updateNetworkStatus() {
   const online = currentOnline();
@@ -88,8 +140,6 @@ function renderAll() {
   }
 }
 
-
-
 async function enterApp(config, preloaded = null) {
   state.sessionId += 1;
   const sessionId = state.sessionId;
@@ -98,6 +148,7 @@ async function enterApp(config, preloaded = null) {
   show(byId('login-screen'), false);
   show(byId('app-screen'), true);
   showError('');
+  closeSidebar();
   showView('list');
 
   if (preloaded && preloaded.graph) {
@@ -135,14 +186,37 @@ async function enterApp(config, preloaded = null) {
   }
 }
 
-
 function clearPrivateDom() {
   clear(byId('notes-list'));
+  clear(byId('sidebar-topics-list'));
+  clear(byId('sidebar-tags-list'));
+  clear(byId('global-graph-stage'));
+  show(byId('global-graph-view'), false);
+  show(byId('global-graph-card'), false);
+  setText(byId('global-graph-card-title'), '');
+  setText(byId('global-graph-card-meta'), '');
+  setText(byId('global-graph-hud'), '0 узлов · 0 связей');
+  setText(byId('nav-count-all'), '0');
+  setText(byId('nav-count-pending'), '0');
+  setText(byId('nav-count-graph'), '0');
+  setText(byId('tree-topics-count'), '0');
+  setText(byId('tree-tags-count'), '0');
+  show(byId('nav-pending-dot'), false);
+  show(byId('nav-pending-icon'), true);
   clearActiveNoteDom();
+  setText(byId('workspace-kicker'), 'Все заметки');
   setText(byId('results-count'), 'Нет данных');
   setText(byId('graph-meta'), 'graph.json не загружен');
   const searchInput = byId('search-input');
   if (searchInput) searchInput.value = '';
+  const mobileSearch = byId('mobile-search-input');
+  if (mobileSearch) mobileSearch.value = '';
+  const quickInput = byId('quick-capture-input');
+  if (quickInput) quickInput.value = '';
+  show(byId('search-clear-button'), false);
+  show(byId('mobile-search-clear'), false);
+  show(byId('clear-filters-button'), false);
+  show(byId('secondary-filters'), false);
   resetFilterSelects();
   const tokenInput = byId('login-token');
   if (tokenInput) tokenInput.value = '';
@@ -151,6 +225,7 @@ function clearPrivateDom() {
   if (syncButton) syncButton.classList.remove('has-items');
   setText(byId('ingest-status'), '');
   show(byId('ingest-status'), false);
+  closeSidebar();
   const dialog = byId('capture-dialog');
   if (dialog && dialog.open) {
     closeCaptureDialog();
@@ -171,6 +246,12 @@ function showLogin(message = '') {
   showView('list');
   clearPrivateDom();
   state.activeNote = null;
+  state.noteHistory = [];
+  state.detailTab = 'doc';
+  state.viewMode = 'list';
+  state.lastListViewMode = 'list';
+  state.secondaryFiltersOpen = false;
+  state.graphSelectedId = null;
   state.editor = null;
   state.conflict = null;
   state.deleteInFlight = null;
@@ -218,7 +299,9 @@ async function handleLogout() {
   state.graph = null;
   state.graphSha = '';
   state.nodesById = new Map();
+  state.linkCounts = new Map();
   state.activeNote = null;
+  state.noteHistory = [];
   state.editor = null;
   state.conflict = null;
   state.deleteInFlight = null;
@@ -267,18 +350,128 @@ function bindFilterSelect(id, key) {
   });
 }
 
+function updateSearchQuery(value) {
+  state.filters.query = value;
+  renderNotesList();
+}
+
+function handleSidebarNavClick(event) {
+  const target = event.target;
+  if (!target || typeof target.closest !== 'function') return;
+
+  const treeToggle = target.closest('[data-tree-toggle]');
+  if (treeToggle) {
+    const which = treeToggle.getAttribute('data-tree-toggle');
+    if (which === 'topics') state.sidebarTopicsOpen = !state.sidebarTopicsOpen;
+    if (which === 'tags') state.sidebarTagsOpen = !state.sidebarTagsOpen;
+    notes.renderSidebar();
+    return;
+  }
+
+  const navView = target.closest('[data-nav-view]');
+  if (navView) {
+    const view = navView.getAttribute('data-nav-view');
+    state.noteHistory = [];
+    showView('list');
+    if (view === 'graph') {
+      setViewMode('graph');
+    } else {
+      state.filters.topic = '';
+      state.filters.tag = '';
+      state.filters.entity = '';
+      state.filters.kind = '';
+      state.filters.status = view === 'pending' ? 'pending_ai' : '';
+      syncFilterControls();
+      setViewMode(state.lastListViewMode || 'list');
+    }
+    closeSidebar();
+    return;
+  }
+
+  const topicBtn = target.closest('[data-sidebar-topic]');
+  if (topicBtn) {
+    state.noteHistory = [];
+    state.filters.topic = topicBtn.getAttribute('data-sidebar-topic') || '';
+    state.filters.tag = '';
+    state.filters.entity = '';
+    state.filters.kind = '';
+    state.filters.status = '';
+    syncFilterControls();
+    showView('list');
+    if (state.viewMode === 'graph') state.viewMode = state.lastListViewMode || 'list';
+    renderNotesList();
+    closeSidebar();
+    return;
+  }
+
+  const tagBtn = target.closest('[data-sidebar-tag]');
+  if (tagBtn) {
+    state.noteHistory = [];
+    state.filters.tag = tagBtn.getAttribute('data-sidebar-tag') || '';
+    state.filters.topic = '';
+    state.filters.entity = '';
+    state.filters.kind = '';
+    state.filters.status = '';
+    syncFilterControls();
+    showView('list');
+    if (state.viewMode === 'graph') state.viewMode = state.lastListViewMode || 'list';
+    renderNotesList();
+    closeSidebar();
+  }
+}
+
 function bindEvents() {
   byId('login-form')?.addEventListener('submit', handleLogin);
-  byId('refresh-button')?.addEventListener('click', () => loadGraphFromNetwork({ showErrors: true }));
-  byId('ingest-button')?.addEventListener('click', runIngest);
-  byId('outbox-sync-button')?.addEventListener('click', () => flushOutbox());
-  byId('new-note-button')?.addEventListener('click', openCaptureDialog);
+  byId('refresh-button')?.addEventListener('click', () => {
+    closeSidebar();
+    loadGraphFromNetwork({ showErrors: true });
+  });
+  byId('ingest-button')?.addEventListener('click', () => {
+    closeSidebar();
+    runIngest();
+  });
+  byId('outbox-sync-button')?.addEventListener('click', () => {
+    closeSidebar();
+    flushOutbox();
+  });
+  byId('new-note-button')?.addEventListener('click', () => {
+    closeSidebar();
+    openCaptureDialog();
+  });
   byId('logout-button')?.addEventListener('click', handleLogout);
 
-  byId('search-input')?.addEventListener('input', (event) => {
-    state.filters.query = event.target.value;
+  byId('sidebar-nav')?.addEventListener('click', handleSidebarNavClick);
+  byId('mobile-menu-button')?.addEventListener('click', openSidebar);
+  byId('sidebar-close-button')?.addEventListener('click', closeSidebar);
+  byId('sidebar-scrim')?.addEventListener('click', closeSidebar);
+
+  byId('mobile-graph-button')?.addEventListener('click', () => {
+    state.noteHistory = [];
+    showView('list');
+    setViewMode(state.viewMode === 'graph' ? (state.lastListViewMode || 'list') : 'graph');
+  });
+  byId('mobile-capture-trigger')?.addEventListener('click', openCaptureDialog);
+  byId('mobile-capture-plus')?.addEventListener('click', openCaptureDialog);
+
+  byId('search-input')?.addEventListener('input', (event) => updateSearchQuery(event.target.value));
+  byId('mobile-search-input')?.addEventListener('input', (event) => updateSearchQuery(event.target.value));
+  byId('search-clear-button')?.addEventListener('click', () => updateSearchQuery(''));
+  byId('mobile-search-clear')?.addEventListener('click', () => updateSearchQuery(''));
+
+  byId('filters-toggle-button')?.addEventListener('click', () => {
+    state.secondaryFiltersOpen = !state.secondaryFiltersOpen;
     renderNotesList();
   });
+
+  byId('view-switcher')?.addEventListener('click', (event) => {
+    const btn = event.target && typeof event.target.closest === 'function'
+      ? event.target.closest('[data-view-mode]')
+      : null;
+    if (btn) setViewMode(btn.getAttribute('data-view-mode'));
+  });
+
+  byId('quick-capture-form')?.addEventListener('submit', submitQuickCapture);
+
   bindFilterSelect('filter-topic', 'topic');
   bindFilterSelect('filter-tag', 'tag');
   bindFilterSelect('filter-entity', 'entity');
@@ -292,16 +485,57 @@ function bindEvents() {
 
   byId('notes-list')?.addEventListener('click', (event) => {
     const target = event.target && typeof event.target.closest === 'function'
-      ? event.target.closest('[data-note-id]')
+      ? event.target.closest('[data-note-id], [data-action]')
       : null;
-    if (target) openNote(target.getAttribute('data-note-id'));
+    if (!target) return;
+    if (target.getAttribute('data-action') === 'clear-filters') {
+      clearFilters();
+      return;
+    }
+    if (target.getAttribute('data-note-id')) {
+      state.noteHistory = [];
+      openNote(target.getAttribute('data-note-id'), { pushHistory: false });
+    }
+  });
+
+  byId('global-graph-stage')?.addEventListener('click', (event) => {
+    const nodeEl = event.target && typeof event.target.closest === 'function'
+      ? event.target.closest('[data-graph-node-id]')
+      : null;
+    if (nodeEl) selectGraphNode(nodeEl.getAttribute('data-graph-node-id'));
+  });
+  byId('global-graph-stage')?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const nodeEl = event.target && typeof event.target.closest === 'function'
+      ? event.target.closest('[data-graph-node-id]')
+      : null;
+    if (nodeEl) {
+      event.preventDefault();
+      selectGraphNode(nodeEl.getAttribute('data-graph-node-id'));
+    }
+  });
+  byId('global-graph-open-button')?.addEventListener('click', (event) => {
+    const id = event.currentTarget?.dataset?.noteId || state.graphSelectedId;
+    if (id) {
+      state.noteHistory = [];
+      openNote(id, { pushHistory: false });
+    }
   });
 
   byId('detail-view')?.addEventListener('click', (event) => {
     const target = event.target && typeof event.target.closest === 'function'
       ? event.target.closest('[data-note-id]')
       : null;
-    if (target) openNote(target.getAttribute('data-note-id'));
+    if (target) openNote(target.getAttribute('data-note-id'), { pushHistory: true });
+  });
+
+  byId('detail-mobile-tabs')?.addEventListener('click', (event) => {
+    const btn = event.target && typeof event.target.closest === 'function'
+      ? event.target.closest('[data-detail-tab]')
+      : null;
+    if (!btn) return;
+    state.detailTab = btn.getAttribute('data-detail-tab') === 'relations' ? 'relations' : 'doc';
+    setDetailMobileTab(state.detailTab);
   });
 
   byId('note-graph')?.addEventListener('keydown', (event) => {
@@ -311,14 +545,17 @@ function bindEvents() {
       : null;
     if (target) {
       event.preventDefault();
-      openNote(target.getAttribute('data-note-id'));
+      openNote(target.getAttribute('data-note-id'), { pushHistory: true });
     }
   });
 
   byId('note-back-button')?.addEventListener('click', () => {
+    state.noteHistory = [];
     showError('');
     showView('list');
   });
+  byId('note-history-back-button')?.addEventListener('click', navigateBackInHistory);
+  byId('note-show-in-graph-button')?.addEventListener('click', showActiveNoteInGraph);
   byId('note-edit-button')?.addEventListener('click', openEditor);
   byId('note-delete-button')?.addEventListener('click', openDeleteDialog);
   byId('delete-cancel-button')?.addEventListener('click', closeDeleteDialog);
@@ -349,12 +586,15 @@ function bindEvents() {
     button.addEventListener('click', () => toggleTheme(state));
   });
 
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && byId('sidebar')?.classList.contains('is-open')) {
+      closeSidebar();
+    }
+  });
+
   window.addEventListener('online', handleOnline);
   window.addEventListener('offline', handleOffline);
 }
-
-
-
 
 export async function init() {
   state.storage = new KbStorage();

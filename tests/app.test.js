@@ -1930,3 +1930,211 @@ test('app: logout during runPostDeleteIngest polling aborts its AbortSignal', as
     assert.equal(document.getElementById('global-error').hidden, true);
   });
 });
+
+test('app: view switcher toggles list, cards and global graph with node preview and detail-to-graph jump', async () => {
+  await withApp({ config: testConfig() }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+
+    const list = document.getElementById('notes-list');
+    assert.equal(list.classList.contains('is-index'), true);
+    assert.equal(document.getElementById('notes-index-header').hidden, false);
+    assert.equal(document.getElementById('global-graph-view').hidden, true);
+
+    // Switch to Cards
+    fireEvent(document.getElementById('view-mode-cards'), 'click');
+    assert.equal(list.classList.contains('is-cards'), true);
+    assert.equal(document.getElementById('notes-index-header').hidden, true);
+    assert.equal(byClass(document, 'scard').length, 3);
+    assert.equal(byClass(document, 'scard').filter((el) => el.classList.contains('is-pending')).length, 1);
+
+    // Switch to Global Graph
+    fireEvent(document.getElementById('view-mode-graph'), 'click');
+    assert.equal(document.getElementById('global-graph-view').hidden, false);
+    assert.equal(list.hidden, true);
+    assert.equal(document.getElementById('quick-capture-strip').hidden, true);
+    assert.equal(document.getElementById('global-graph-hud').textContent, '3 узлов · 2 связей');
+    assert.equal(document.getElementById('global-graph-card').hidden, false);
+
+    // Click a different node to select it, then open via card button
+    const gammaNode = allElements(document.getElementById('global-graph-stage')).find(
+      (el) => el.localName === 'g' && el.getAttribute('data-graph-node-id') === 'gamma',
+    );
+    assert.ok(gammaNode, 'gamma node must exist in global graph');
+    fireEvent(gammaNode, 'click');
+    assert.equal(document.getElementById('global-graph-card-title').textContent, 'Gamma Ref');
+    assert.match(document.getElementById('global-graph-card-meta').textContent, /→ 0 исх. · ← 1 бэклинков/);
+
+    fireEvent(document.getElementById('global-graph-open-button'), 'click');
+    await waitFor(
+      () => document.getElementById('detail-view').hidden === false
+        && document.getElementById('note-title').textContent === 'Gamma Ref',
+      'gamma opened from global graph card',
+    );
+
+    // Jump back to global graph focused on active note
+    fireEvent(document.getElementById('note-show-in-graph-button'), 'click');
+    assert.equal(document.getElementById('list-view').hidden, false);
+    assert.equal(document.getElementById('global-graph-view').hidden, false);
+    assert.equal(document.getElementById('global-graph-card-title').textContent, 'Gamma Ref');
+
+    // Switch back to Index List
+    fireEvent(document.getElementById('view-mode-list'), 'click');
+    assert.equal(document.getElementById('global-graph-view').hidden, true);
+    assert.equal(list.hidden, false);
+    assert.equal(list.classList.contains('is-index'), true);
+  });
+});
+
+test('app: sidebar navigation filters pending_ai, topics and tags and toggles trees', async () => {
+  await withApp({ config: testConfig() }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+
+    assert.equal(document.getElementById('nav-count-all').textContent, '3');
+    assert.equal(document.getElementById('nav-count-pending').textContent, '1');
+    assert.equal(document.getElementById('nav-pending-dot').hidden, false);
+
+    // Filter to Входящие · AI
+    fireEvent(document.getElementById('nav-pending'), 'click');
+    assert.deepEqual(noteCardTitles(document), ['Beta Home']);
+    assert.equal(document.getElementById('workspace-kicker').textContent, 'Входящие · AI');
+    assert.equal(document.getElementById('clear-filters-button').hidden, false);
+
+    // Select topic from sidebar tree
+    const financeTopic = allElements(document.getElementById('sidebar-topics-list')).find(
+      (el) => el.getAttribute('data-sidebar-topic') === 'finance',
+    );
+    assert.ok(financeTopic);
+    fireEvent(financeTopic, 'click');
+    assert.deepEqual(noteCardTitles(document), ['Gamma Ref']);
+    assert.equal(document.getElementById('workspace-kicker').textContent, 'Финансы');
+
+    // Expand tags tree and select #ai
+    assert.equal(document.getElementById('sidebar-tags-list').hidden, true);
+    fireEvent(document.getElementById('tree-tags-toggle'), 'click');
+    assert.equal(document.getElementById('sidebar-tags-list').hidden, false);
+    const aiTag = allElements(document.getElementById('sidebar-tags-list')).find(
+      (el) => el.getAttribute('data-sidebar-tag') === 'ai',
+    );
+    assert.ok(aiTag);
+    fireEvent(aiTag, 'click');
+    assert.deepEqual(noteCardTitles(document), ['Alpha Tariffs']);
+    assert.equal(document.getElementById('workspace-kicker').textContent, '#ai');
+
+    // Return to Все заметки
+    fireEvent(document.getElementById('nav-all'), 'click');
+    assert.equal(noteCardTitles(document).length, 3);
+    assert.equal(document.getElementById('workspace-kicker').textContent, 'Все заметки');
+
+    // Mobile drawer open and Escape close
+    fireEvent(document.getElementById('mobile-menu-button'), 'click');
+    assert.equal(document.getElementById('sidebar').classList.contains('is-open'), true);
+    assert.equal(document.getElementById('sidebar-scrim').hidden, false);
+    fireEvent(document, 'keydown', { key: 'Escape' });
+    assert.equal(document.getElementById('sidebar').classList.contains('is-open'), false);
+    assert.equal(document.getElementById('sidebar-scrim').hidden, true);
+  });
+});
+
+test('app: inline quick capture saves to inbox online and queues offline', async () => {
+  await withApp({ config: testConfig() }, async ({ document, window, navigator, mock }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+
+    const input = document.getElementById('quick-capture-input');
+    input.value = 'Быстрая мысль одной строкой';
+    fireEvent(document.getElementById('quick-capture-form'), 'submit');
+    await waitFor(() => mock.state.inbox.size === 1 && input.value === '', 'inline capture saved');
+
+    const [, saved] = [...mock.state.inbox.entries()][0];
+    assert.match(saved.content, /Быстрая мысль одной строкой/);
+    assert.match(saved.content, /source: manual/);
+    assert.match(saved.content, /device: ui/);
+
+    navigator.onLine = false;
+    fireWindowEvent(window, 'offline');
+    input.value = 'Офлайн быстрая мысль';
+    fireEvent(document.getElementById('quick-capture-form'), 'submit');
+    await waitFor(
+      () => document.getElementById('outbox-count').textContent === '1' && input.value === '',
+      'inline offline capture queued',
+    );
+  });
+});
+
+test('app: detail view mobile tabs, wikilink history back and theme toggle cycle', async () => {
+  await withApp({ config: testConfig() }, async ({ document, localStorage, mock }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+
+    // Theme toggle cycle: auto -> light -> dark -> auto
+    const themeBtn = document.querySelector('.theme-toggle-button');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    assert.equal(document.documentElement.dataset.theme, undefined);
+    fireEvent(themeBtn, 'click');
+    assert.equal(document.documentElement.dataset.theme, 'light');
+    assert.equal(metaTheme.getAttribute('content'), '#FFFFFF');
+    assert.equal(localStorage.getItem('corp_kb_theme_v1'), 'light');
+    fireEvent(themeBtn, 'click');
+    assert.equal(document.documentElement.dataset.theme, 'dark');
+    assert.equal(metaTheme.getAttribute('content'), '#0A0A0A');
+    assert.equal(localStorage.getItem('corp_kb_theme_v1'), 'dark');
+    fireEvent(themeBtn, 'click');
+    assert.equal(document.documentElement.dataset.theme, undefined);
+    assert.equal(localStorage.getItem('corp_kb_theme_v1'), 'auto');
+
+    // Open alpha, follow wikilink to beta, test mobile tabs & history back
+    const alphaBtn = byClass(document, 'note-card-button').find((b) => b.dataset.noteId === 'alpha');
+    fireEvent(alphaBtn, 'click');
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Alpha Tariffs'
+        && byClass(document, 'wikilink').length >= 2,
+      'alpha opened',
+    );
+    assert.equal(document.getElementById('note-history-back-button').hidden, true);
+    assert.equal(document.getElementById('detail-tab-relations').textContent, 'Связи (2)');
+
+    fireEvent(document.getElementById('detail-tab-relations'), 'click');
+    assert.equal(document.getElementById('detail-view').classList.contains('is-relations-tab'), true);
+    fireEvent(document.getElementById('detail-tab-doc'), 'click');
+    assert.equal(document.getElementById('detail-view').classList.contains('is-relations-tab'), false);
+
+    const betaLink = byClass(document, 'wikilink').find((b) => b.dataset.noteId === 'beta');
+    fireEvent(betaLink, 'click');
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Beta Home'
+        && document.getElementById('note-body').textContent.includes('Back to')
+        && document.getElementById('note-edit-button').hidden === false,
+      'beta opened',
+    );
+    assert.equal(document.getElementById('note-history-back-button').hidden, false);
+
+    const alphaGetsBefore = mock.requests.filter(
+      (r) => r.method === 'GET' && r.pathname.endsWith('/contents/notes/alpha.md'),
+    ).length;
+    fireEvent(document.getElementById('note-history-back-button'), 'click');
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Alpha Tariffs'
+        && document.getElementById('note-history-back-button').hidden === true
+        && mock.requests.filter((r) => r.method === 'GET' && r.pathname.endsWith('/contents/notes/alpha.md')).length > alphaGetsBefore,
+      'returned to alpha',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(document.getElementById('note-history-back-button').hidden, true);
+  });
+});
+
+test('app: note without frontmatter title uses Markdown H1 heading as detail title', async () => {
+  const notes = sampleNotes();
+  notes['notes/gamma.md'] = {
+    sha: 'gamma-sha-h1',
+    content: ['---', 'topic: finance', '---', '', '# Custom Markdown Heading', '', 'Body text.', ''].join('\n'),
+  };
+  const mock = createMockGithub({ notes });
+  await withApp({ config: testConfig(), mock }, async ({ document }) => {
+    await waitFor(() => byClass(document, 'note-card-button').length === 3, 'graph loaded');
+    const gammaBtn = byClass(document, 'note-card-button').find((b) => b.dataset.noteId === 'gamma');
+    fireEvent(gammaBtn, 'click');
+    await waitFor(
+      () => document.getElementById('note-title').textContent === 'Custom Markdown Heading',
+      'detail title extracted from markdown H1',
+    );
+  });
+});

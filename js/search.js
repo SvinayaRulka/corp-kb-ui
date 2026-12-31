@@ -72,10 +72,54 @@ export function scoreNote(node, queryOrTokens) {
   return scoreFields(fieldsForNode(node || {}), tokens);
 }
 
+export function countNodeLinks(graph) {
+  const neighbors = new Map();
+  const link = (a, b) => {
+    if (!a || !b || a === b) return;
+    let setA = neighbors.get(a);
+    if (!setA) {
+      setA = new Set();
+      neighbors.set(a, setA);
+    }
+    setA.add(b);
+    let setB = neighbors.get(b);
+    if (!setB) {
+      setB = new Set();
+      neighbors.set(b, setB);
+    }
+    setB.add(a);
+  };
+  const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+  for (const edge of edges) {
+    if (!edge || !edge.from || !edge.to) continue;
+    link(edge.from, edge.to);
+  }
+  const backlinks = graph?.backlinks && typeof graph.backlinks === 'object' ? graph.backlinks : {};
+  for (const [targetId, sources] of Object.entries(backlinks)) {
+    if (!Array.isArray(sources)) continue;
+    for (const sourceId of sources) {
+      link(sourceId, targetId);
+    }
+  }
+  const counts = new Map();
+  for (const [id, set] of neighbors.entries()) {
+    counts.set(id, set.size);
+  }
+  return counts;
+}
+
 function compareByDate(a, b, ascending = false) {
   const left = toTimestamp(a.created);
   const right = toTimestamp(b.created);
   if (left !== right) return ascending ? left - right : right - left;
+  return compareStrings(a.id, b.id);
+}
+
+function compareByTitle(a, b) {
+  const leftTitle = String(a.title || a.id || '');
+  const rightTitle = String(b.title || b.id || '');
+  const byTitle = leftTitle.localeCompare(rightTitle, 'ru', { sensitivity: 'base' });
+  if (byTitle !== 0) return byTitle;
   return compareStrings(a.id, b.id);
 }
 
@@ -87,6 +131,7 @@ export function searchNotes(graph, filters = {}) {
   const kind = lower(filters.kind).trim();
   const status = lower(filters.status).trim();
   const sort = String(filters.sort || (tokens.length > 0 ? 'relevance' : 'date')).toLowerCase();
+  const linkCounts = sort === 'links' ? countNodeLinks(graph) : null;
 
   const matched = [];
   for (const node of getNodes(graph)) {
@@ -107,6 +152,15 @@ export function searchNotes(graph, filters = {}) {
     }
     if (sort === 'date_asc' || sort === 'asc' || sort === 'oldest') {
       return compareByDate(left.node, right.node, true);
+    }
+    if (sort === 'links') {
+      const leftLinks = linkCounts.get(left.node.id) || 0;
+      const rightLinks = linkCounts.get(right.node.id) || 0;
+      if (rightLinks !== leftLinks) return rightLinks - leftLinks;
+      return compareByDate(left.node, right.node, false);
+    }
+    if (sort === 'title') {
+      return compareByTitle(left.node, right.node);
     }
     return compareByDate(left.node, right.node, false);
   });
